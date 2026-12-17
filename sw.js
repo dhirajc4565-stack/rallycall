@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rallycall-v10';
+const CACHE_NAME = 'rallycall-v12';
 const APP_SHELL = [
   './',
   './index.html',
@@ -6,6 +6,8 @@ const APP_SHELL = [
   './app.js',
   './corners.js',
   './caller.js',
+  './voice.js',
+  './voices/manifest.json',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
@@ -45,6 +47,23 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) {
+    return;
+  }
+
+  // Cache voice clips cache-first on first use without preloading other voices.
+  if (url.pathname.includes('/voices/') && url.pathname.endsWith('.mp3')) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
+          }
+          return response;
+        });
+      })
+    );
     return;
   }
 

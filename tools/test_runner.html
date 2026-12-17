@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>RUNNING</title>
+</head>
+<body>
+  <pre id="results">Running...</pre>
+  <script type="module">
+    import { analyzeRoute, buildPaceNotes, CORNER_CONFIG } from '../corners.js';
+    import { PaceCaller, DrivingLockController, snapToRoute, CALLER_CONFIG } from '../caller.js';
+    import {
+      VOICE_PACKS,
+      KNOWN_PHRASE_KEYS,
+      getDefaultVoiceId,
+      buildCallClipPlan,
+      planClipSchedule,
+      VoiceEngine,
+    } from '../voice.js';
+
+    const results = [];
+    function assert(cond, msg) {
+      if (!cond) throw new Error(msg || 'Assertion failed');
+    }
+    function assertClose(a, b, tol, msg) {
+      if (Math.abs(a - b) > tol) throw new Error(`${msg}: expected ${a} ~= ${b} (+/- ${tol})`);
+    }
+    async function test(name, fn) {
+      try {
+        await fn();
+        results.push({ name, pass: true });
+      } catch (err) {
+        results.push({ name, pass: false, error: err?.stack || String(err) });
+      }
+    }
+
+    function makeMockAudioContext() {
+      let now = 10.0;
+      const nodes = [];
+      let paused = false;
+      const pendingEnd = [];
+      const ctx = {
+        state: 'running',
+        sampleRate: 24000,
+        get currentTime() { return now; },
+        destination: {},
+        resume: async () => {},
+        createGain: () => ({ gain: { value: 1, setValueAtTime() {} }, connect() {} }),
+        createBiquadFilter: () => ({ type: '', frequency: { value: 0 }, Q: { value: 1 }, connect() {} }),
+        createWaveShaper: () => ({ curve: null, oversample: '', connect() {} }),
+        createDynamicsCompressor: () => ({
+          threshold: { value: 0 }, ratio: { value: 1 }, knee: { value: 0 },
+          attack: { value: 0 }, release: { value: 0 }, connect() {},
+        }),
+        createBuffer: (ch, len) => ({
+          duration: len / 24000,
+          getChannelData: () => new Float32Array(len),
+        }),
+        createBufferSource: () => {
+          const src = {
+            buffer: null,
+            playbackRate: { value: 1 },
+            onended: null,
+            startedAt: null,
+            stoppedAt: null,
+            connect() {},
+            start(t = 0) {
+              src.startedAt = t;
+              nodes.push(src);
+              setTimeout(() => {
+                if (paused) {
+                  pendingEnd.push(src);
+                } else if (typeof src.onended === 'function') {
+                  const fn = src.onended;
+                  src.onended = null;
+                  fn();
+                }
+              }, 2);
+            },
+            stop(t = 0) { src.stoppedAt = t; },
+          };
+          return src;
+        },
+        _nodes: nodes,
+        _setPaused(v) { paused = v; },
+        _flushEnded() {
+          paused = false;
+          while (pendingEnd.length > 0) {
+            const s = pendingEnd.shift();
+            if (typeof s.onended === 'function') {
+              const fn = s.onended;
+              s.onended = null;
+              fn();
+            }
+          }
+        },
+      };
+      return ctx;
+    }
+
+    function makeArcRoute(radiusM, angleDeg, approachM = 80, exitM = 80, dir = 'right') {
+      const mPerDegLat = 111320;
+      const pts = [];
+      for (let d = 0; d < approachM; d += 10) {
+        pts.push({ lat: 43.9 + d / mPerDegLat, lng: 7.3 });
+      }
+      const totalRad = (angleDeg * Math.PI) / 180;
+      const arcLen = Math.max(20, radiusM * totalRad);
+      const steps = Math.max(6, Math.ceil(arcLen / 5));
+      const sign = dir === 'right' ? 1 : -1;
+      const centerLat = 43.9 + approachM / mPerDegLat;
+      const centerLng = 7.3 + (sign * radiusM) / (mPerDegLat * Math.cos((centerLat * Math.PI) / 180));
+      const cosLat = Math.cos((centerLat * Math.PI) / 180);
+
+      for (let i = 0; i <= steps; i++) {
+        const theta = (totalRad * i) / steps;
+        const startTheta = sign > 0 ? Math.PI : 0;
+        const ang = startTheta - sign * theta;
+        const lat = centerLat + (radiusM * Math.sin(ang)) / mPerDegLat;
+        const lng = centerLng + (radiusM * Math.cos(ang)) / (mPerDegLat * cosLat);
+        pts.push({ lat, lng });
+      }
+
+      const last = pts[pts.length - 1];
+      const prev = pts[pts.length - 2];
+      const dLat = last.lat - prev.lat;
+      const dLng = last.lng - prev.lng;
+      const mag = Math.hypot(dLat, dLng) || 1;
+      for (let d = 10; d <= exitM; d += 10) {
+        pts.push({
+          lat: last.lat + (dLat / mag) * (d / mPerDegLat),
+          lng: last.lng + (dLng / mag) * (d / mPerDegLat),
+        });
+      }
+      return pts;
+    }
+
+    await test('Default voice selection en-GB vs non-GB', () => {
+      assert(getDefaultVoiceId('en-GB') === 'bf_emma', 'en-GB -> bf_emma');
+      assert(getDefaultVoiceId('en-US') === 'af_heart', 'en-US -> af_heart');
+      assert(getDefaultVoiceId('en-IN') === 'af_heart', 'en-IN -> af_heart');
+      assert(VOICE_PACKS.length === 4, 'Exactly 4 voices');
+    });
+
+    await test('Phrase-key builder: 35 sample notes (.c/.f & fallbacks)', () => {
+      const cases = [
+        [{ id: 'start', type: 'start', spokenText: 'Start' }, 'natural', ['start.f'], false],
+        [{ id: 'finish', type: 'finish', spokenText: 'Finish' }, 'natural', ['finish.f'], false],
+        [{ id: 'reroute-1', type: 'reroute', spokenText: 'Rerouting' }, 'natural', ['rerouting.f'], false],
+        [{ id: 'gps-lost', type: 'gps_lost', spokenText: 'GPS lost' }, 'natural', ['gps_lost.f'], false],
+        [{ id: 'stage-complete', type: 'stage_complete', spokenText: 'Stage complete' }, 'natural', ['stage_complete.f'], false],
+        [{ id: 'destination-set', type: 'destination_set', spokenText: 'Destination set' }, 'natural', ['destination_set.f'], false],
+        ['three, two, one, go', 'natural', ['three_two_one_go.f'], false],
+        ['three, two, one, go', 'basic', ['three', 'two', 'one', 'go'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 3, modifiers: [] }, linkedCorners: [], spokenText: 'Right three' }, 'natural', ['right_3.f'], false],
+        [{ type: 'corner', corner: { direction: 'left', severity: 1, modifiers: [] }, linkedCorners: [], spokenText: 'Left one' }, 'natural', ['left_1.f'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 6, modifiers: [] }, linkedCorners: [], spokenText: 'Right six' }, 'natural', ['right_6.f'], false],
+        [{ type: 'corner', corner: { direction: 'left', severity: 4, modifiers: ['tightens'] }, linkedCorners: [], spokenText: 'Left four tightens' }, 'natural', ['left_4_tightens.f'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 2, modifiers: ['opens'] }, linkedCorners: [], spokenText: 'Right two opens' }, 'natural', ['right_2_opens.f'], false],
+        [{ type: 'corner', corner: { direction: 'left', severity: 5, modifiers: ['long'] }, linkedCorners: [], spokenText: 'Left five long' }, 'natural', ['left_5_long.f'], false],
+        [{ type: 'corner', corner: { direction: 'left', severity: 5, modifiers: ['tightens'], tightensTo: 2 }, linkedCorners: [], spokenText: 'Left five tightens to two' }, 'natural', ['left_5_tightens_to_2.f'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 3, modifiers: ['opens'], opensTo: 6 }, linkedCorners: [], spokenText: 'Right three opens to six' }, 'natural', ['right_3_opens_to_6.f'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 3, modifiers: [] }, linkedCorners: [], spokenText: 'Right three, 80' }, 'natural', ['right_3.c', '80.f'], false],
+        [{ type: 'corner', corner: { direction: 'left', severity: 4, modifiers: ['long'] }, linkedCorners: [], spokenText: 'Left four long, 250' }, 'natural', ['left_4_long.c', '250.f'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 6, modifiers: [] }, linkedCorners: [], spokenText: 'Right six, one thousand' }, 'natural', ['right_6.c', '1000.f'], false],
+        [{ type: 'corner', corner: { direction: 'left', severity: 'hairpin', modifiers: [] }, linkedCorners: [], isCaution: true, spokenText: 'Caution, Hairpin left' }, 'natural', ['caution.c', 'hairpin_left.f'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 'hairpin', modifiers: ['long'] }, linkedCorners: [], isCaution: true, spokenText: 'Caution, Hairpin right long, 60' }, 'natural', ['caution.c', 'hairpin_right_long.c', '60.f'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 2, modifiers: ['square'] }, linkedCorners: [], spokenText: 'Right two square' }, 'natural', ['square_right.f'], false],
+        [{ type: 'corner', corner: { direction: 'left', severity: 1, modifiers: ['long', 'square'] }, linkedCorners: [], spokenText: 'Left one long square, 90' }, 'natural', ['square_left_long.c', '90.f'], false],
+        [{ type: 'corner', corner: { direction: 'left', severity: 'junction', isJunction: true, modifiers: [] }, linkedCorners: [], spokenText: 'Junction left' }, 'natural', ['junction_left.f'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 'junction', isJunction: true, modifiers: [] }, linkedCorners: [], spokenText: 'Junction right, 120' }, 'natural', ['junction_right.c', '120.f'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 3, modifiers: [], exitDist: 50 }, linkedCorners: [{ direction: 'left', severity: 5, modifiers: ['tightens'], tightensTo: 2, entryDist: 70 }], spokenText: 'Right three, into Left five tightens to two' }, 'natural', ['right_3.c', 'into.c', 'left_5_tightens_to_2.f'], false],
+        [{ type: 'corner', corner: { direction: 'left', severity: 4, modifiers: [], exitDist: 50 }, linkedCorners: [{ direction: 'right', severity: 'hairpin', modifiers: [], entryDist: 85 }], isCaution: true, spokenText: 'Left four, and caution Hairpin right, 40' }, 'natural', ['left_4.c', 'and.c', 'caution.c', 'hairpin_right.c', '40.f'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 2, modifiers: [], exitDist: 40 }, linkedCorners: [{ direction: 'left', severity: 3, modifiers: [], entryDist: 55, exitDist: 90 }, { direction: 'right', severity: 5, modifiers: ['long'], entryDist: 125 }], spokenText: 'Right two, into Left three, and Right five long' }, 'natural', ['right_2.c', 'into.c', 'left_3.c', 'and.c', 'right_5_long.f'], false],
+        [{ type: 'straight', spokenText: 'Flat 500' }, 'natural', ['flat.c', '500.f'], false],
+        [{ type: 'straight', spokenText: '200' }, 'natural', ['200.f'], false],
+        ['right three, eighty, left five tightens to two', 'natural', ['right_3.c', '80.c', 'left_5_tightens_to_2.f'], false],
+        ['caution, hairpin left, flat, two hundred fifty', 'radio', ['caution.c', 'hairpin_left.c', 'flat.c', '250.f'], false],
+        ['right four long, one hundred, left two tightens, sixty, right five', 'natural', ['right_4_long.c', '100.c', 'left_2_tightens.c', '60.c', 'right_5.f'], false],
+        [{ type: 'corner', corner: { direction: 'right', severity: 4, modifiers: ['tightens', 'long'], tightensTo: 2 }, linkedCorners: [], spokenText: 'Right four tightens to two long' }, 'natural', ['right', 'four', 'tightens', 'to', 'two', 'long'], false],
+        ['Easy right, 100 yards', 'natural', [], true],
+      ];
+      assert(cases.length >= 30, 'At least 30 sample cases');
+      for (const [input, style, expectedKeys, expectFallback] of cases) {
+        const plan = buildCallClipPlan(input, style, KNOWN_PHRASE_KEYS);
+        assert(plan.requiresFallback === expectFallback, `Fallback mismatch for ${JSON.stringify(input)}`);
+        const gotKeys = plan.clips.map((c) => c.clipKey);
+        assert(JSON.stringify(gotKeys) === JSON.stringify(expectedKeys), `Keys mismatch for ${JSON.stringify(input)}: got ${JSON.stringify(gotKeys)} expected ${JSON.stringify(expectedKeys)}`);
+      }
+    });
+
+    await test('Scheduler gaps are monotonic with zero overlap across styles', () => {
+      for (const style of ['natural', 'radio']) {
+        for (const rVal of [0.0, 0.5, 1.0]) {
+          const sched = planClipSchedule([
+            { clipKey: 'right_3.c', variant: 'c', duration: 0.6 },
+            { clipKey: '80.c', variant: 'c', duration: 0.45 },
+            { clipKey: 'left_5.f', variant: 'f', duration: 0.8 },
+            { clipKey: 'finish.f', variant: 'f', duration: 0.5 },
+          ], 5.0, { style, randomFn: () => rVal });
+
+          if (style === 'radio') {
+            assertClose(sched.openClickAt, 5.0, 1e-6, 'PTT open click at t0');
+            assert(sched.items[0].startTime >= 5.045 - 1e-6, 'Radio speech waits 45ms after open click');
+            assert(sched.closeClickAt > sched.items[3].endTime, 'PTT close click after speech');
+          }
+          for (let i = 0; i < sched.items.length; i++) {
+            const it = sched.items[i];
+            assert(it.playbackRate >= 0.98 && it.playbackRate <= 1.02, 'playbackRate bounds');
+            assert(it.gain >= Math.pow(10, -1 / 20) - 1e-6 && it.gain <= Math.pow(10, 1 / 20) + 1e-6, 'gain +/-1 dB bounds');
+            if (i > 0) {
+              const prev = sched.items[i - 1];
+              assert(it.startTime >= prev.endTime, 'Zero overlap');
+              const gap = it.startTime - prev.endTime;
+              if (prev.variant === 'c') {
+                assert(gap >= 0.060 - 1e-6 && gap <= 0.120 + 1e-6, `.c gap out of range: ${gap}`);
+              } else {
+                assertClose(gap, 0.200, 1e-6, '.f gap must be 200ms');
+              }
+            }
+          }
+        }
+      }
+
+      const basic = planClipSchedule([
+        { clipKey: 'right', variant: 'c', duration: 0.3, gapAfterSec: 0.040 },
+        { clipKey: 'three', variant: 'c', duration: 0.3, gapAfterSec: 0.150 },
+        { clipKey: 'eighty', variant: 'f', duration: 0.4, gapAfterSec: 0 },
+      ], 1.0, { style: 'basic' });
+      assertClose(basic.items[1].startTime - basic.items[0].endTime, 0.040, 1e-6, 'basic word gap');
+      assertClose(basic.items[2].startTime - basic.items[1].endTime, 0.150, 1e-6, 'basic call gap');
+    });
+
+    await test('VoiceEngine fallback on missing phrase clip & missing word clip + queue drop-oldest', async () => {
+      const ctx = makeMockAudioContext();
+      const loaded = [];
+      const speechFallbacks = [];
+      let notices = 0;
+
+      const engine = new VoiceEngine({
+        voiceId: 'bf_emma',
+        style: 'natural',
+        audioCtx: ctx,
+        clipLoader: async (vid, key) => {
+          loaded.push(`${vid}/${key}`);
+          if (key === 'right_3.c' || key === '60.f') throw new Error('404 missing phrase');
+          if (key === 'sixty') throw new Error('404 missing word');
+          return { duration: 0.4 };
+        },
+        onFallbackSpeech: (txt) => speechFallbacks.push(txt),
+        onFallbackNotice: () => { notices++; },
+      });
+
+      // Missing right_3.c falls back to right + three word clips.
+      const p1 = engine.speakCall('right three, eighty');
+      await p1;
+      assert(loaded.includes('bf_emma/right') && loaded.includes('bf_emma/three'), 'Fell back to basic word clips');
+      assert(speechFallbacks.length === 0, 'No speech fallback needed when basic words succeed');
+
+      // Missing phrase AND missing word falls back to speechSynthesis.
+      await engine.speakCall('60');
+      assert(speechFallbacks.length === 1 && notices === 1, 'Speech fallback triggered');
+
+      // Queue drops oldest when > 2 queued and drops stale corner call.
+      const staleCtx = makeMockAudioContext();
+      staleCtx._setPaused(true);
+      const staleEngine = new VoiceEngine({
+        voiceId: 'bf_emma',
+        style: 'natural',
+        audioCtx: staleCtx,
+        clipLoader: async () => ({ duration: 0.4 }),
+      });
+      const playedTexts = [];
+      const origPlan = staleEngine.resolveClipsWithBuffers.bind(staleEngine);
+      staleEngine.resolveClipsWithBuffers = async (plan, vid) => {
+        playedTexts.push(plan.fallbackText);
+        return origPlan(plan, vid);
+      };
+      const q0 = staleEngine.speakCall('Start');
+      const q1 = staleEngine.speakCall('Right 1');
+      const q2 = staleEngine.speakCall('Left 2', { isStale: () => true });
+      const q3 = staleEngine.speakCall('Right 5');
+      const q4 = staleEngine.speakCall('Finish');
+      await new Promise((r) => setTimeout(r, 20));
+      staleCtx._flushEnded();
+      await Promise.all([q0, q1, q2, q3, q4]);
+      assert(playedTexts.includes('Start') && playedTexts.includes('Finish') && !playedTexts.includes('Right 1'), `Queue should drop oldest: ${JSON.stringify(playedTexts)}`);
+    });
+
+    await test('Corner detection: radii 10..200 m, straight, tightening spiral, 2km flat', () => {
+      const expected = [
+        [10, 'hairpin'],
+        [20, 1],
+        [35, 2],
+        [50, 3],
+        [75, 4],
+        [120, 5],
+        [200, 6],
+      ];
+      for (const [r, sev] of expected) {
+        const ang = Math.min(170, Math.max(50, (80 / r) * (180 / Math.PI)));
+        const res = analyzeRoute(makeArcRoute(r, ang, 90, 90, 'right'));
+        assert(res.corners.length === 1, `Radius ${r} corner count=${res.corners.length}`);
+        assert(res.corners[0].severity === sev, `Radius ${r}: got ${res.corners[0].severity}, expected ${sev}`);
+      }
+
+      const straightPts = Array.from({ length: 210 }, (_, i) => ({ lat: 43.9 + (i * 10) / 111320, lng: 7.3 }));
+      const st = analyzeRoute(straightPts);
+      assert(st.corners.length === 0, '2 km straight -> 0 corners');
+      const stNotes = buildPaceNotes(st.corners, st.totalDistanceM);
+      assert(stNotes.filter((n) => n.type === 'straight').length <= 1, 'At most one Flat call on 2 km straight');
+
+      // Continuous-tangent tightening spiral: R shrinks smoothly from 120 m to 25 m.
+      const mPerDegLat = 111320;
+      const cosLat = Math.cos((43.9 * Math.PI) / 180);
+      const spiralPts = [];
+      let lat = 43.9;
+      let lng = 7.3;
+      let heading = 0;
+      for (let d = 0; d < 80; d += 10) {
+        spiralPts.push({ lat: lat + d / mPerDegLat, lng });
+      }
+      lat = spiralPts[spiralPts.length - 1].lat;
+      for (let s = 0; s <= 150; s += 5) {
+        const frac = s / 150;
+        const rCur = 120 - 95 * frac;
+        heading -= 5 / rCur;
+        lat += (5 * Math.cos(heading)) / mPerDegLat;
+        lng += (5 * Math.sin(heading)) / (mPerDegLat * cosLat);
+        spiralPts.push({ lat, lng });
+      }
+      for (let d = 10; d <= 80; d += 10) {
+        lat += (10 * Math.cos(heading)) / mPerDegLat;
+        lng += (10 * Math.sin(heading)) / (mPerDegLat * cosLat);
+        spiralPts.push({ lat, lng });
+      }
+      const sp = analyzeRoute(spiralPts);
+      assert(sp.corners.some((c) => c.modifiers.includes('tightens') && c.tightensTo != null), 'Spiral produces tightens to N');
+    });
+
+    await test('PaceCaller snapToRoute windowing, GPS accuracy filter & DrivingLockController', () => {
+      const line = Array.from({ length: 120 }, (_, i) => ({
+        lat: 43.9 + (i * 10) / 111320,
+        lng: 7.3,
+        dist: i * 10,
+      }));
+      const snapWin = snapToRoute(line[90], line, 10, false);
+      assert(snapWin.distAlongM <= line[10].dist + CALLER_CONFIG.SNAP_AHEAD_M + 1, 'snapToRoute windowed to +300m');
+
+      const lock = new DrivingLockController();
+      assert(!lock.updateSpeed(0 / 3.6, 1000), '0 km/h unlocked');
+      assert(!lock.updateSpeed(5 / 3.6, 5000), '5 km/h unlocked');
+      lock.updateSpeed(60 / 3.6, 10000);
+      assert(!lock.locked, 'needs 3s above 8 km/h');
+      assert(lock.updateSpeed(60 / 3.6, 13100), '60 km/h locks after 3s');
+      assert(!lock.updateSpeed(1 / 3.6, 14000, { demoMode: true }), 'Demo mode bypasses lock');
+      assert(!lock.updateSpeed(60 / 3.6, 15000, { passengerMode: true }), 'Passenger mode bypasses lock');
+      assert(lock.updateSpeed(0, 16000, { forceLock: true }), 'forceLock overrides');
+    });
+
+    await test('Manifest lists exactly 4 voices with words + phrases', async () => {
+      const res = await fetch('../voices/manifest.json');
+      assert(res.ok, 'manifest.json HTTP 200');
+      const data = await res.json();
+      const ids = (data.voices || []).map((v) => v.id);
+      assert(
+        JSON.stringify(ids) === JSON.stringify(['bf_emma', 'bm_george', 'am_adam', 'af_heart']),
+        `Unexpected voice list: ${JSON.stringify(ids)}`
+      );
+      for (const v of data.voices) {
+        assert(Array.isArray(v.words) && v.words.length === 38, `${v.id} words=${v.words?.length}`);
+        assert(Array.isArray(v.phrases) && v.phrases.length === 166, `${v.id} phrases=${v.phrases?.length}`);
+      }
+    });
+
+    await test('Integration: PaceCaller + VoiceEngine end-to-end call flow', async () => {
+      const ctx = makeMockAudioContext();
+      const fetched = [];
+      const engine = new VoiceEngine({
+        voiceId: 'af_heart',
+        style: 'radio',
+        audioCtx: ctx,
+        clipLoader: async (vid, key) => {
+          fetched.push(`${vid}/${key}`);
+          return { duration: 0.35 };
+        },
+      });
+      const route = makeArcRoute(35, 95, 100, 100, 'right');
+      const analysis = analyzeRoute(route);
+      const notes = buildPaceNotes(analysis.corners, analysis.totalDistanceM);
+      const spoken = [];
+      let finished = false;
+      const caller = new PaceCaller({
+        points: analysis.points,
+        paceNotes: notes,
+        voiceEngine: engine,
+        isDemo: true,
+        onSpeak: (txt) => spoken.push(txt),
+        onFinish: () => { finished = true; },
+      });
+      caller.start();
+      for (const pt of analysis.points) {
+        caller.updatePosition(pt, 16, Date.now());
+      }
+      await new Promise((r) => setTimeout(r, 80));
+      caller.stop();
+      assert(spoken.includes('Start') && spoken.includes('Finish'), `Spoken missing start/finish: ${JSON.stringify(spoken)}`);
+      assert(finished, 'Finish triggered');
+      assert(fetched.every((k) => k.startsWith('af_heart/')), 'Only selected voice loaded');
+      assert(fetched.some((k) => k.endsWith('.f') || k.endsWith('.c')), 'Whole phrase clips loaded');
+    });
+
+    document.getElementById('results').textContent = JSON.stringify({
+      passed: results.filter((r) => r.pass).length,
+      failed: results.filter((r) => !r.pass).length,
+      results,
+    }, null, 2);
+    document.title = 'TESTS_DONE';
+  </script>
+</body>
+</html>

@@ -144,6 +144,7 @@ export class PaceCaller {
     this.voiceURI = options.voiceURI || '';
     this.voiceEnabled = options.voiceEnabled ?? true;
     this.callStyle = options.callStyle || 'rally';
+    this.voiceEngine = options.voiceEngine || null;
     this.isDemo = Boolean(options.isDemo);
 
     this.onUpdate = options.onUpdate || (() => {});
@@ -178,12 +179,13 @@ export class PaceCaller {
     this.lastSpokenText = '';
   }
 
-  setSettings({ leadSeconds, speechRate, voiceURI, voiceEnabled, callStyle }) {
+  setSettings({ leadSeconds, speechRate, voiceURI, voiceEnabled, callStyle, voiceEngine }) {
     if (leadSeconds !== undefined) this.leadSeconds = leadSeconds;
     if (speechRate !== undefined) this.speechRate = speechRate;
     if (voiceURI !== undefined) this.voiceURI = voiceURI;
     if (voiceEnabled !== undefined) this.voiceEnabled = voiceEnabled;
     if (callStyle !== undefined) this.callStyle = callStyle;
+    if (voiceEngine !== undefined) this.voiceEngine = voiceEngine;
   }
 
   updateRoute(points, paceNotes, keepStarted = true) {
@@ -226,6 +228,8 @@ export class PaceCaller {
     if (isSpeechSupported()) {
       window.speechSynthesis.cancel();
     }
+    this.voiceEngine?.stop();
+    this.voiceEngine?.unlock();
 
     const startNote = this.paceNotes.find((n) => n.type === 'start');
     if (startNote) {
@@ -254,6 +258,7 @@ export class PaceCaller {
     if (isSpeechSupported()) {
       window.speechSynthesis.cancel();
     }
+    this.voiceEngine?.stop();
   }
 
   startWatchPosition() {
@@ -345,6 +350,7 @@ export class PaceCaller {
         this.gpsLost = true;
         this.gpsStatus = 'lost';
         this.onGpsStatus('lost', null);
+        this.enqueueSpeech({ id: `gps-lost-${now}`, type: 'gps_lost' }, 'GPS lost');
       }
 
       // Interpolate between 1 Hz GPS fixes only when moving.
@@ -549,6 +555,7 @@ export class PaceCaller {
     if (this.speechQueue.length > 2) {
       // Cancel backlog if queue falls behind by more than 2 calls.
       this.speechQueue = this.speechQueue.slice(-2);
+      this.voiceEngine?.stop();
       if (isSpeechSupported()) {
         window.speechSynthesis.cancel();
       }
@@ -580,6 +587,23 @@ export class PaceCaller {
     this.onSpeak(next.text, next.note, distAtSpeak);
 
     if (!this.voiceEnabled) return;
+
+    if (this.voiceEngine) {
+      this.isSpeaking = true;
+      const callInput = next.note && next.note.type ? next.note : next.text;
+      this.voiceEngine
+        .speakCall(callInput, {
+          isStale: () =>
+            !this.active ||
+            (next.note.type === 'corner' && this.currentDistM > next.note.entryDist + CALLER_CONFIG.PASS_GRACE_M),
+        })
+        .catch(() => {})
+        .finally(() => {
+          this.isSpeaking = false;
+          if (this.active) this.processQueue();
+        });
+      return;
+    }
 
     if (!isSpeechSupported() || getAvailableVoices().length === 0) {
       playFallbackBeep(next.note.isCaution ? 3 : 2);
@@ -616,6 +640,84 @@ export class PaceCaller {
     utterance.onerror = finishUtterance;
 
     window.speechSynthesis.speak(utterance);
+  }
+}
+
+export const LOCK_CONFIG = {
+  LOCK_SPEED_MPS: 8 / 3.6,
+  UNLOCK_SPEED_MPS: 3 / 3.6,
+  LOCK_HOLD_MS: 3000,
+  UNLOCK_HOLD_MS: 5000,
+};
+
+export class DrivingLockController {
+  constructor() {
+    this.locked = false;
+    this.aboveSinceMs = null;
+    this.belowSinceMs = null;
+    this.filteredSpeedMps = 0;
+    this.hasSample = false;
+  }
+
+  reset() {
+    this.locked = false;
+    this.aboveSinceMs = null;
+    this.belowSinceMs = null;
+    this.filteredSpeedMps = 0;
+    this.hasSample = false;
+  }
+
+  updateSpeed(rawSpeedMps, nowMs = Date.now(), opts = {}) {
+    const { demoMode = false, passengerMode = false, forceLock = false } = opts;
+    const clamped = Math.max(0, Number(rawSpeedMps) || 0);
+    this.filteredSpeedMps = this.hasSample
+      ? 0.35 * clamped + 0.65 * this.filteredSpeedMps
+      : clamped;
+    this.hasSample = true;
+
+    if (demoMode || passengerMode) {
+      this.locked = false;
+      this.aboveSinceMs = null;
+      this.belowSinceMs = null;
+      return false;
+    }
+
+    if (forceLock) {
+      this.locked = true;
+      return true;
+    }
+
+    if (!this.locked) {
+      if (this.filteredSpeedMps >= LOCK_CONFIG.LOCK_SPEED_MPS) {
+        if (this.aboveSinceMs === null) {
+          this.aboveSinceMs = nowMs;
+        } else if (nowMs - this.aboveSinceMs >= LOCK_CONFIG.LOCK_HOLD_MS) {
+          this.locked = true;
+          this.belowSinceMs = null;
+        }
+      } else {
+        this.aboveSinceMs = null;
+      }
+    } else {
+      if (this.filteredSpeedMps < LOCK_CONFIG.UNLOCK_SPEED_MPS) {
+        if (this.belowSinceMs === null) {
+          this.belowSinceMs = nowMs;
+        } else if (nowMs - this.belowSinceMs >= LOCK_CONFIG.UNLOCK_HOLD_MS) {
+          this.locked = false;
+          this.aboveSinceMs = null;
+        }
+      } else {
+        this.belowSinceMs = null;
+      }
+    }
+
+    return this.locked;
+  }
+
+  isLocked({ demoMode = false, passengerMode = false, forceLock = false } = {}) {
+    if (demoMode || passengerMode) return false;
+    if (forceLock) return true;
+    return this.locked;
   }
 }
 

@@ -7,13 +7,21 @@ import {
 import {
   PaceCaller,
   DemoDriver,
+  DrivingLockController,
   isSpeechSupported,
   getAvailableVoices,
   playFallbackBeep,
   unlockSpeech,
 } from './caller.js';
+import {
+  VOICE_PACKS,
+  VOICE_STYLES,
+  DEFAULT_VOICE_STYLE,
+  getDefaultVoiceId,
+  VoiceEngine,
+} from './voice.js';
 
-const APP_VERSION = 'v1.4.0 (build 20261217.1)';
+const APP_VERSION = 'v1.5.0 (build 20261217.2)';
 const STORAGE_SETTINGS_KEY = 'rallycall_settings_v1';
 const STORAGE_DISCLAIMER_KEY = 'rallycall_disclaimer_v1';
 const STORAGE_SAVED_ROUTES_KEY = 'rallycall_saved_routes_v1';
@@ -29,7 +37,11 @@ const DEMO_STAGE_WAYPOINTS = [
 ];
 
 const DEFAULT_SETTINGS = {
+  voiceId: getDefaultVoiceId(),
+  voiceStyle: DEFAULT_VOICE_STYLE,
+  voiceVolume: 1.0,
   voiceURI: '',
+  voiceLang: 'en-IN',
   speechRate: 1.05,
   voiceEnabled: true,
   callStyle: 'rally',
@@ -47,6 +59,12 @@ const state = {
   savedRoutes: loadSavedRoutes(),
   activeTab: 'plan',
   expandedTimeId: null,
+  passengerMode: false,
+  forceLockParam: new URLSearchParams(window.location.search).get('lock') === '1',
+  drivingLock: new DrivingLockController(),
+  lockWatchId: null,
+  lockLastPos: null,
+  lockLastTs: null,
   planMap: null,
   driveMap: null,
   planOutlinePolyline: null,
@@ -93,6 +111,11 @@ const state = {
   searchTimer: null,
   searchAbort: null,
   speechRec: null,
+  voiceAutoTimerId: null,
+  voiceAutoRafId: null,
+  voiceMatches: [],
+  voiceEngine: null,
+  fallbackNoticeShown: false,
 };
 
 const el = {
@@ -108,6 +131,8 @@ const el = {
   driveScreen: document.getElementById('drive-screen'),
   destInput: document.getElementById('destination-input'),
   micSearchBtn: document.getElementById('mic-search-btn'),
+  drivingLockChip: document.getElementById('driving-lock-chip'),
+  voiceTipChip: document.getElementById('voice-tip-chip'),
   searchResults: document.getElementById('search-results'),
   mapPlaceholder: document.getElementById('map-placeholder'),
   mapSpinner: document.getElementById('map-spinner'),
@@ -175,7 +200,12 @@ const el = {
   unitsButtons: Array.from(document.querySelectorAll('#units-seg .seg-btn')),
   voiceCalloutsToggle: document.getElementById('voice-callouts-toggle'),
   timingButtons: Array.from(document.querySelectorAll('#timing-seg .seg-btn')),
-  voiceSelect: document.getElementById('voice-select'),
+  voiceStyleButtons: Array.from(document.querySelectorAll('#voice-style-seg .seg-btn')),
+  voicePickerGrid: document.getElementById('voice-picker-grid'),
+  voiceVolumeSlider: document.getElementById('voice-volume-slider'),
+  voiceVolumeVal: document.getElementById('voice-volume-val'),
+  voiceLangSelect: document.getElementById('voice-lang-select'),
+  passengerModeToggle: document.getElementById('passenger-mode-toggle'),
   testVoiceBtn: document.getElementById('test-voice-btn'),
   exportLogBtn: document.getElementById('export-log-btn'),
   appVersionLabel: document.getElementById('app-version-label'),
@@ -184,22 +214,53 @@ const el = {
     input: document.getElementById(`corner-speed-${sev}`),
     valEl: document.getElementById(`corner-speed-val-${sev}`),
   })),
+  voiceOverlay: document.getElementById('voice-overlay'),
+  voiceListeningStage: document.getElementById('voice-listening-stage'),
+  voiceStatusLabel: document.getElementById('voice-status-label'),
+  voiceTranscript: document.getElementById('voice-transcript'),
+  voiceCancelBtn: document.getElementById('voice-cancel-btn'),
+  voiceConfirmStage: document.getElementById('voice-confirm-stage'),
+  voiceMatchTitle: document.getElementById('voice-match-title'),
+  voiceMatchSub: document.getElementById('voice-match-sub'),
+  voiceAutoFill: document.getElementById('voice-auto-fill'),
+  voiceOtherBtn: document.getElementById('voice-other-btn'),
+  voiceConfirmCancelBtn: document.getElementById('voice-confirm-cancel-btn'),
+  voiceAltsStage: document.getElementById('voice-alts-stage'),
+  voiceAltsList: document.getElementById('voice-alts-list'),
+  voiceAltsCloseBtn: document.getElementById('voice-alts-close-btn'),
+  lockModal: document.getElementById('lock-modal'),
+  lockOkBtn: document.getElementById('lock-ok-btn'),
+  lockVoiceBtn: document.getElementById('lock-voice-btn'),
+  passengerModal: document.getElementById('passenger-modal'),
+  passengerCancelBtn: document.getElementById('passenger-cancel-btn'),
+  passengerConfirmBtn: document.getElementById('passenger-confirm-btn'),
   disclaimerModal: document.getElementById('disclaimer-modal'),
   disclaimerAccept: document.getElementById('disclaimer-accept'),
 };
 
 function loadSettings() {
+  const defaultVoiceId = getDefaultVoiceId();
   try {
     const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS, cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds } };
+    if (!raw) {
+      return { ...DEFAULT_SETTINGS, voiceId: defaultVoiceId, cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds } };
+    }
     const parsed = JSON.parse(raw);
+    const voiceId = VOICE_PACKS.some((v) => v.id === parsed.voiceId) ? parsed.voiceId : defaultVoiceId;
+    const voiceStyle = VOICE_STYLES.includes(parsed.voiceStyle) ? parsed.voiceStyle : DEFAULT_VOICE_STYLE;
+    const voiceVolume = parsed.voiceVolume !== undefined
+      ? Math.max(0, Math.min(1, Number(parsed.voiceVolume)))
+      : DEFAULT_SETTINGS.voiceVolume;
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      voiceId,
+      voiceStyle,
+      voiceVolume,
       cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds, ...(parsed.cornerSpeeds || {}) },
     };
   } catch {
-    return { ...DEFAULT_SETTINGS, cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds } };
+    return { ...DEFAULT_SETTINGS, voiceId: defaultVoiceId, cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds } };
   }
 }
 
@@ -372,6 +433,12 @@ function syncSettingsUI() {
   el.oledModeToggle.checked = Boolean(state.settings.oledMode);
   el.mirrorModeToggle.checked = Boolean(state.settings.mirrorMode);
   el.voiceCalloutsToggle.checked = state.settings.voiceEnabled !== false;
+  if (el.passengerModeToggle) {
+    el.passengerModeToggle.checked = Boolean(state.passengerMode);
+  }
+  if (el.voiceLangSelect) {
+    el.voiceLangSelect.value = state.settings.voiceLang || 'en-IN';
+  }
 
   for (const btn of el.unitsButtons) {
     btn.classList.toggle('active', btn.dataset.units === state.settings.units);
@@ -379,6 +446,37 @@ function syncSettingsUI() {
   for (const btn of el.timingButtons) {
     btn.classList.toggle('active', Number(btn.dataset.lead) === Number(state.settings.leadSeconds));
   }
+  const activeStyle = state.settings.voiceStyle || DEFAULT_VOICE_STYLE;
+  for (const btn of el.voiceStyleButtons) {
+    btn.classList.toggle('active', btn.dataset.style === activeStyle);
+  }
+
+  const activeVoiceId = state.settings.voiceId || getDefaultVoiceId();
+  if (el.voicePickerGrid) {
+    for (const card of el.voicePickerGrid.querySelectorAll('.voice-card')) {
+      const selected = card.dataset.voiceId === activeVoiceId;
+      card.classList.toggle('active', selected);
+      const selBtn = card.querySelector('.voice-card-select');
+      selBtn?.setAttribute('aria-checked', String(selected));
+    }
+  }
+
+  const volPct = Math.round((state.settings.voiceVolume ?? 1.0) * 100);
+  if (el.voiceVolumeSlider) {
+    el.voiceVolumeSlider.value = String(volPct);
+    updateSliderFill(el.voiceVolumeSlider);
+  }
+  if (el.voiceVolumeVal) {
+    el.voiceVolumeVal.textContent = `${volPct}%`;
+  }
+
+  state.voiceEngine?.setSettings({
+    voiceId: activeVoiceId,
+    style: activeStyle,
+    volume: state.settings.voiceVolume ?? 1.0,
+    enabled: state.settings.voiceEnabled !== false,
+    speechRate: state.settings.speechRate,
+  });
 
   for (const item of el.cornerSliders) {
     const kmh = state.settings.cornerSpeeds[item.sev] ?? DEFAULT_SETTINGS.cornerSpeeds[item.sev];
@@ -394,31 +492,166 @@ function syncSettingsUI() {
   applyOledMode();
   applyMirrorMode();
   refreshPreDriveChips();
+  applyDrivingLockUI();
 }
 
-function populateVoices() {
-  if (!isSpeechSupported()) {
-    refreshPreDriveChips();
-    return;
+function isDrivingLocked() {
+  return state.drivingLock.isLocked({
+    demoMode: state.settings.demoMode,
+    passengerMode: state.passengerMode,
+    forceLock: state.forceLockParam,
+  });
+}
+
+function applyDrivingLockUI() {
+  const locked = isDrivingLocked();
+  el.drivingLockChip?.classList.toggle('hidden', !locked);
+
+  if (el.destInput) {
+    el.destInput.readOnly = locked;
   }
-  const voices = getAvailableVoices();
-  el.voiceSelect.innerHTML = '';
 
-  const defaultOpt = document.createElement('option');
-  defaultOpt.value = '';
-  defaultOpt.textContent = voices.length ? 'System Default' : 'Default Voice';
-  el.voiceSelect.appendChild(defaultOpt);
+  const count = state.waypoints.length;
+  el.undoWpBtn.disabled = locked || count === 0;
+  el.calcRouteBtn.disabled = locked || count < 2;
 
-  for (const v of voices) {
-    const opt = document.createElement('option');
-    opt.value = v.voiceURI;
-    opt.textContent = `${v.name} (${v.lang})`;
-    if (v.voiceURI === state.settings.voiceURI) {
-      opt.selected = true;
+  const settingsControls = el.settingsScreen?.querySelectorAll('input, select, button');
+  if (settingsControls) {
+    for (const ctrl of settingsControls) {
+      ctrl.disabled = locked;
     }
-    el.voiceSelect.appendChild(opt);
   }
-  refreshPreDriveChips();
+}
+
+function startBackgroundLockMonitor() {
+  if (!navigator.geolocation || state.lockWatchId !== null) return;
+  state.lockWatchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      if (state.isDriving) return;
+      const acc = pos.coords.accuracy;
+      if (typeof acc === 'number' && acc > 50) return;
+
+      const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      const nowMs = pos.timestamp || Date.now();
+      let speedMps = pos.coords.speed;
+      if (speedMps === null || speedMps === undefined || Number.isNaN(speedMps) || speedMps < 0) {
+        if (state.lockLastPos && state.lockLastTs && nowMs > state.lockLastTs) {
+          const dt = (nowMs - state.lockLastTs) / 1000;
+          if (dt >= 0.3) {
+            const toRad = Math.PI / 180;
+            const dLat = (coords.lat - state.lockLastPos.lat) * toRad;
+            const dLng = (coords.lng - state.lockLastPos.lng) * toRad;
+            const a =
+              Math.sin(dLat / 2) ** 2 +
+              Math.cos(state.lockLastPos.lat * toRad) *
+                Math.cos(coords.lat * toRad) *
+                Math.sin(dLng / 2) ** 2;
+            const dist = 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)));
+            speedMps = dist / dt;
+          } else {
+            speedMps = 0;
+          }
+        } else {
+          speedMps = 0;
+        }
+      }
+      state.lockLastPos = coords;
+      state.lockLastTs = nowMs;
+
+      state.drivingLock.updateSpeed(speedMps, nowMs, {
+        demoMode: state.settings.demoMode,
+        passengerMode: state.passengerMode,
+        forceLock: state.forceLockParam,
+      });
+      applyDrivingLockUI();
+    },
+    () => {
+      // Ignore background monitor errors; Plan screen remains usable.
+    },
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+  );
+}
+
+function renderVoicePicker() {
+  if (!el.voicePickerGrid) return;
+  el.voicePickerGrid.innerHTML = '';
+  const activeVoiceId = state.settings.voiceId || getDefaultVoiceId();
+
+  for (const pack of VOICE_PACKS) {
+    const card = document.createElement('div');
+    card.className = `voice-card${pack.id === activeVoiceId ? ' active' : ''}`;
+    card.dataset.voiceId = pack.id;
+
+    const selectBtn = document.createElement('button');
+    selectBtn.type = 'button';
+    selectBtn.className = 'voice-card-select';
+    selectBtn.setAttribute('role', 'radio');
+    selectBtn.setAttribute('aria-checked', String(pack.id === activeVoiceId));
+    selectBtn.innerHTML = `
+      <div class="voice-card-top">
+        <span class="voice-card-name">${pack.name}</span>
+        <span class="voice-accent-tag">${pack.accent}</span>
+      </div>
+      <span class="voice-card-meta">${pack.accent} ${pack.gender}</span>
+    `;
+    selectBtn.addEventListener('click', () => {
+      state.settings.voiceId = pack.id;
+      saveSettings();
+      syncSettingsUI();
+      rebuildPaceNotes();
+    });
+
+    const previewBtn = document.createElement('button');
+    previewBtn.type = 'button';
+    previewBtn.className = 'voice-preview-btn';
+    previewBtn.textContent = 'Preview';
+    previewBtn.addEventListener('click', async () => {
+      if (!state.voiceEngine) return;
+      unlockSpeech();
+      previewBtn.disabled = true;
+      previewBtn.textContent = 'Playing...';
+      try {
+        await state.voiceEngine.speakImmediatePreview(
+          pack.id,
+          state.settings.voiceStyle || DEFAULT_VOICE_STYLE
+        );
+      } finally {
+        previewBtn.disabled = false;
+        previewBtn.textContent = 'Preview';
+      }
+    });
+
+    card.appendChild(selectBtn);
+    card.appendChild(previewBtn);
+    el.voicePickerGrid.appendChild(card);
+  }
+}
+
+function speakWebSpeechFallback(text) {
+  if (!isSpeechSupported() || getAvailableVoices().length === 0) {
+    playFallbackBeep(2);
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    window.speechSynthesis.cancel();
+    const utt = new SpeechSynthesisUtterance(text);
+    utt.rate = state.settings.speechRate;
+    if (state.settings.voiceURI) {
+      const match = getAvailableVoices().find((v) => v.voiceURI === state.settings.voiceURI);
+      if (match) utt.voice = match;
+    }
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, 7000);
+    utt.onend = finish;
+    utt.onerror = finish;
+    window.speechSynthesis.speak(utt);
+  });
 }
 
 function initDisclaimer() {
@@ -479,7 +712,8 @@ function updateHudGpsChip(status) {
 }
 
 function refreshPreDriveChips() {
-  const hasSpeech = isSpeechSupported() && getAvailableVoices().length > 0;
+  const hasWebAudio = typeof AudioContext !== 'undefined' || typeof webkitAudioContext !== 'undefined';
+  const hasSpeech = hasWebAudio || (isSpeechSupported() && getAvailableVoices().length > 0);
   if (el.checkVoiceChip) {
     el.checkVoiceChip.classList.remove('ok', 'warn', 'bad');
     el.checkVoiceChip.textContent = hasSpeech ? 'Voice: OK' : 'Voice: Missing';
@@ -493,21 +727,15 @@ function refreshPreDriveChips() {
   }
 }
 
-function testVoice(phrase = 'Right three, eighty, into left five tightens') {
+function testVoice(phrase = 'right three, eighty, left five tightens to two') {
   unlockSpeech();
-  if (!isSpeechSupported() || getAvailableVoices().length === 0) {
-    playFallbackBeep(2);
-    showError('No speech voice available. Using WebAudio beep fallback.');
+  if (state.voiceEngine) {
+    state.voiceEngine.stop();
+    state.voiceEngine.unlock();
+    state.voiceEngine.speakCall(phrase, { ignoreEnabled: true });
     return;
   }
-  window.speechSynthesis.cancel();
-  const utt = new SpeechSynthesisUtterance(phrase);
-  utt.rate = state.settings.speechRate;
-  if (state.settings.voiceURI) {
-    const match = getAvailableVoices().find((v) => v.voiceURI === state.settings.voiceURI);
-    if (match) utt.voice = match;
-  }
-  window.speechSynthesis.speak(utt);
+  speakWebSpeechFallback(phrase);
 }
 
 function loadDriveLogs() {
@@ -585,45 +813,266 @@ function registerServiceWorker() {
     });
 }
 
+function clearVoiceAutoTimers() {
+  if (state.voiceAutoTimerId !== null) {
+    clearTimeout(state.voiceAutoTimerId);
+    state.voiceAutoTimerId = null;
+  }
+  if (state.voiceAutoRafId !== null) {
+    cancelAnimationFrame(state.voiceAutoRafId);
+    state.voiceAutoRafId = null;
+  }
+}
+
+function stopActiveRecognition() {
+  if (state.speechRec) {
+    try {
+      state.speechRec.onresult = null;
+      state.speechRec.onerror = null;
+      state.speechRec.onend = null;
+      state.speechRec.stop();
+    } catch {
+      try {
+        state.speechRec.abort();
+      } catch {
+        // Ignore.
+      }
+    }
+    state.speechRec = null;
+  }
+  el.micSearchBtn?.classList.remove('listening');
+}
+
+function closeVoiceOverlay() {
+  clearVoiceAutoTimers();
+  stopActiveRecognition();
+  el.voiceOverlay?.classList.add('hidden');
+  el.voiceListeningStage?.classList.remove('hidden');
+  el.voiceConfirmStage?.classList.add('hidden');
+  el.voiceAltsStage?.classList.add('hidden');
+}
+
+function selectVoiceFeature(feat) {
+  if (!feat) return;
+  const coords = feat.geometry?.coordinates;
+  if (!coords || coords.length < 2) return;
+  const props = feat.properties || {};
+  const name = props.name || props.street || props.city || 'Destination';
+  const sub = formatPhotonSubtitle(props);
+
+  el.destInput.value = sub ? `${name}, ${sub}` : name;
+  state.routeLabel = name;
+  closeVoiceOverlay();
+
+  if (state.waypoints.length === 0) {
+    const startPt = state.hasGpsOrigin
+      ? { ...state.origin }
+      : state.planMap
+        ? { lat: state.planMap.getCenter().lat, lng: state.planMap.getCenter().lng }
+        : { ...state.origin };
+    state.waypoints = [startPt, { lat: coords[1], lng: coords[0], name }];
+  } else {
+    state.waypoints.push({ lat: coords[1], lng: coords[0], name });
+  }
+
+  renderWaypointMarkers();
+  planWaypointsRoute(state.waypoints);
+
+  if (state.settings.voiceEnabled !== false) {
+    state.voiceEngine?.unlock();
+    state.voiceEngine?.speakCall('Destination set');
+  }
+}
+
+function showVoiceAlternativeMatches() {
+  clearVoiceAutoTimers();
+  el.voiceListeningStage?.classList.add('hidden');
+  el.voiceConfirmStage?.classList.add('hidden');
+  el.voiceAltsStage?.classList.remove('hidden');
+
+  el.voiceAltsList.innerHTML = '';
+  const alts = state.voiceMatches.slice(1, 4);
+  const items = alts.length > 0 ? alts : state.voiceMatches.slice(0, 3);
+
+  for (const feat of items) {
+    const props = feat.properties || {};
+    const name = props.name || props.street || props.city || 'Destination';
+    const sub = formatPhotonSubtitle(props);
+
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'voice-alt-btn smoked-glass';
+    btn.innerHTML = `<span class="voice-alt-name"></span><span class="voice-alt-sub"></span>`;
+    btn.querySelector('.voice-alt-name').textContent = name;
+    btn.querySelector('.voice-alt-sub').textContent = sub || 'Tap to set destination';
+    btn.addEventListener('click', () => selectVoiceFeature(feat));
+    li.appendChild(btn);
+    el.voiceAltsList.appendChild(li);
+  }
+}
+
+function showVoiceMatchConfirm(features) {
+  state.voiceMatches = features;
+  const top = features[0];
+  const props = top.properties || {};
+  const name = props.name || props.street || props.city || 'Destination';
+  const sub = formatPhotonSubtitle(props);
+
+  el.voiceListeningStage?.classList.add('hidden');
+  el.voiceAltsStage?.classList.add('hidden');
+  el.voiceConfirmStage?.classList.remove('hidden');
+  el.voiceMatchTitle.textContent = `Set destination: ${name}`;
+  el.voiceMatchSub.textContent = sub;
+  el.voiceAutoFill.style.width = '0%';
+
+  clearVoiceAutoTimers();
+  const startedAt = performance.now();
+  const durationMs = 4000;
+  const stepBar = (now) => {
+    const pct = Math.min(100, ((now - startedAt) / durationMs) * 100);
+    el.voiceAutoFill.style.width = `${pct.toFixed(1)}%`;
+    if (pct < 100 && state.voiceAutoTimerId !== null) {
+      state.voiceAutoRafId = requestAnimationFrame(stepBar);
+    }
+  };
+  state.voiceAutoTimerId = setTimeout(() => {
+    state.voiceAutoTimerId = null;
+    selectVoiceFeature(top);
+  }, durationMs);
+  state.voiceAutoRafId = requestAnimationFrame(stepBar);
+}
+
+async function handleVoiceFinalTranscript(transcript) {
+  el.voiceStatusLabel.textContent = 'Searching...';
+  el.voiceTranscript.textContent = transcript;
+  const center = state.planMap ? state.planMap.getCenter() : state.origin;
+  const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(
+    transcript
+  )}&limit=4&lat=${center.lat}&lon=${center.lng}`;
+
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error('Search failed');
+    const data = await resp.json();
+    const features = (data.features || []).filter((f) => f.geometry?.coordinates?.length >= 2);
+    if (features.length === 0) {
+      closeVoiceOverlay();
+      showError(`No matching destination found for "${transcript}".`);
+      return;
+    }
+    showVoiceMatchConfirm(features);
+  } catch {
+    closeVoiceOverlay();
+    showError('Voice search needs internet');
+  }
+}
+
+function openVoiceSearch() {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    el.micSearchBtn?.classList.add('hidden');
+    el.voiceTipChip?.classList.remove('hidden');
+    showError('Use Chrome for voice search');
+    return;
+  }
+
+  hideError();
+  clearVoiceAutoTimers();
+  stopActiveRecognition();
+
+  el.voiceListeningStage?.classList.remove('hidden');
+  el.voiceConfirmStage?.classList.add('hidden');
+  el.voiceAltsStage?.classList.add('hidden');
+  el.voiceStatusLabel.textContent = 'Listening...';
+  el.voiceTranscript.textContent = 'Speak destination';
+  el.voiceOverlay?.classList.remove('hidden');
+
+  const rec = new SpeechRec();
+  rec.lang = state.settings.voiceLang || 'en-IN';
+  rec.interimResults = true;
+  rec.maxAlternatives = 3;
+  rec.continuous = false;
+  state.speechRec = rec;
+  el.micSearchBtn?.classList.add('listening');
+
+  let gotFinal = false;
+
+  rec.onresult = (event) => {
+    let interim = '';
+    let finalText = '';
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const res = event.results[i];
+      const text = res[0]?.transcript || '';
+      if (res.isFinal) {
+        finalText += text;
+      } else {
+        interim += text;
+      }
+    }
+    const display = (finalText || interim).trim();
+    if (display) {
+      el.voiceTranscript.textContent = display;
+    }
+    if (finalText.trim() && !gotFinal) {
+      gotFinal = true;
+      stopActiveRecognition();
+      handleVoiceFinalTranscript(finalText.trim());
+    }
+  };
+
+  rec.onerror = (event) => {
+    const code = event?.error || '';
+    stopActiveRecognition();
+    closeVoiceOverlay();
+    if (code === 'not-allowed' || code === 'service-not-allowed') {
+      showError('Microphone permission denied. Tap the lock icon in your browser address bar and allow Microphone.');
+    } else if (code === 'no-speech') {
+      showError("Didn't catch that, tap the mic to try again");
+    } else if (code === 'network') {
+      showError('Voice search needs internet');
+    } else if (code && code !== 'aborted') {
+      showError('Voice search failed, tap the mic to try again');
+    }
+  };
+
+  rec.onend = () => {
+    el.micSearchBtn?.classList.remove('listening');
+    state.speechRec = null;
+    if (!gotFinal && !el.voiceOverlay?.classList.contains('hidden') && !el.voiceListeningStage?.classList.contains('hidden')) {
+      closeVoiceOverlay();
+    }
+  };
+
+  try {
+    rec.start();
+  } catch {
+    closeVoiceOverlay();
+    showError('Could not start voice search.');
+  }
+}
+
 function initVoiceSearch() {
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRec) {
     el.micSearchBtn.classList.add('hidden');
-    return;
+    el.voiceTipChip?.classList.remove('hidden');
+  } else {
+    el.micSearchBtn.classList.remove('hidden');
+    el.voiceTipChip?.classList.add('hidden');
   }
 
-  el.micSearchBtn.addEventListener('click', () => {
-    if (state.speechRec) {
-      state.speechRec.abort();
-      state.speechRec = null;
-      el.micSearchBtn.classList.remove('listening');
-      return;
+  el.micSearchBtn.addEventListener('click', openVoiceSearch);
+  el.voiceCancelBtn?.addEventListener('click', closeVoiceOverlay);
+  el.voiceConfirmCancelBtn?.addEventListener('click', () => {
+    if (state.voiceMatches.length > 1) {
+      showVoiceAlternativeMatches();
+    } else {
+      closeVoiceOverlay();
     }
-
-    const rec = new SpeechRec();
-    rec.lang = 'en-US';
-    rec.interimResults = false;
-    rec.maxAlternatives = 1;
-    state.speechRec = rec;
-    el.micSearchBtn.classList.add('listening');
-
-    rec.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript?.trim();
-      if (transcript) {
-        el.destInput.value = transcript;
-        searchDestination(transcript);
-      }
-    };
-    rec.onerror = () => {
-      el.micSearchBtn.classList.remove('listening');
-      state.speechRec = null;
-    };
-    rec.onend = () => {
-      el.micSearchBtn.classList.remove('listening');
-      state.speechRec = null;
-    };
-    rec.start();
   });
+  el.voiceOtherBtn?.addEventListener('click', showVoiceAlternativeMatches);
+  el.voiceAltsCloseBtn?.addEventListener('click', closeVoiceOverlay);
 }
 
 function centerPlanOnGps(zoomLevel = 15) {
@@ -689,6 +1138,7 @@ function initMapsAndSearch() {
   }).addTo(state.planMap);
 
   state.planMap.on('click', (e) => {
+    if (isDrivingLocked()) return;
     addWaypoint({ lat: e.latlng.lat, lng: e.latlng.lng });
   });
 
@@ -748,8 +1198,7 @@ function renderWaypointMarkers() {
 
   const count = state.waypoints.length;
   el.wpCountPill.textContent = `${count} Waypoint${count === 1 ? '' : 's'}`;
-  el.undoWpBtn.disabled = count === 0;
-  el.calcRouteBtn.disabled = count < 2;
+  applyDrivingLockUI();
 }
 
 function addWaypoint(pt) {
@@ -1043,17 +1492,6 @@ async function releaseWakeLock() {
   }
 }
 
-function speakWord(text) {
-  if (state.settings.voiceEnabled === false || !isSpeechSupported()) return;
-  const utt = new SpeechSynthesisUtterance(text);
-  utt.rate = state.settings.speechRate;
-  if (state.settings.voiceURI) {
-    const match = getAvailableVoices().find((v) => v.voiceURI === state.settings.voiceURI);
-    if (match) utt.voice = match;
-  }
-  window.speechSynthesis.speak(utt);
-}
-
 function clearCountdownTimers() {
   for (const id of state.countdownTimers) clearTimeout(id);
   state.countdownTimers = [];
@@ -1075,6 +1513,7 @@ function waitForAccurateGpsThenCountdown() {
   clearCountdownTimers();
   clearGpsWait();
   unlockSpeech();
+  state.voiceEngine?.unlock();
 
   if (state.settings.demoMode || !navigator.geolocation) {
     runCountdownThenStart();
@@ -1134,23 +1573,28 @@ function runCountdownThenStart() {
   if (isSpeechSupported()) {
     window.speechSynthesis.cancel();
   }
+  state.voiceEngine?.stop();
+  state.voiceEngine?.unlock();
 
   applyMirrorMode();
   el.countdownNum.classList.remove('waiting-gps');
   el.countdownSub.classList.add('hidden');
   el.countdownOverlay.classList.remove('hidden');
 
+  if (state.settings.voiceEnabled !== false) {
+    state.voiceEngine?.speakCall('three, two, one, go');
+  }
+
   const beats = [
-    { label: '3', spoken: 'three', delay: 0 },
-    { label: '2', spoken: 'two', delay: 900 },
-    { label: '1', spoken: 'one', delay: 1800 },
-    { label: 'GO', spoken: 'go', delay: 2700 },
+    { label: '3', delay: 0 },
+    { label: '2', delay: 380 },
+    { label: '1', delay: 760 },
+    { label: 'GO', delay: 1140 },
   ];
 
   for (const beat of beats) {
     const tid = setTimeout(() => {
       el.countdownNum.textContent = beat.label;
-      speakWord(beat.spoken);
     }, beat.delay);
     state.countdownTimers.push(tid);
   }
@@ -1158,13 +1602,14 @@ function runCountdownThenStart() {
   const launchTid = setTimeout(() => {
     el.countdownOverlay.classList.add('hidden');
     enterTrackHud();
-  }, 3350);
+  }, 1650);
   state.countdownTimers.push(launchTid);
 }
 
 function cancelCountdown() {
   clearCountdownTimers();
   clearGpsWait();
+  state.voiceEngine?.stop();
   if (isSpeechSupported()) {
     window.speechSynthesis.cancel();
   }
@@ -1194,8 +1639,10 @@ function enterTrackHud() {
   if (!state.analysis) return;
   hideError();
 
-  if (state.settings.voiceEnabled !== false && !isSpeechSupported()) {
-    showError('Speech synthesis is not supported in this browser. Pace notes will show on screen only.');
+  const hasAudioSupport =
+    typeof AudioContext !== 'undefined' || typeof webkitAudioContext !== 'undefined' || isSpeechSupported();
+  if (state.settings.voiceEnabled !== false && !hasAudioSupport) {
+    showError('Audio playback is not supported in this browser. Pace notes will show on screen only.');
   }
 
   state.isDriving = true;
@@ -1266,6 +1713,7 @@ function enterTrackHud() {
     voiceURI: state.settings.voiceURI,
     voiceEnabled: state.settings.voiceEnabled !== false,
     callStyle: state.settings.callStyle,
+    voiceEngine: state.voiceEngine,
     isDemo: state.settings.demoMode,
     onUpdate: handleCallerUpdate,
     onSpeak: (text, note, distAtSpeak) => {
@@ -1366,6 +1814,10 @@ function handleRouteCompleted() {
     : 0;
   state.runStats.avgSpeedMps = avgSpeedMps;
   state.runStats.minSpeedMps = minSpeedMps;
+
+  if (state.settings.voiceEnabled !== false) {
+    state.voiceEngine?.speakCall({ id: 'stage-complete', type: 'stage_complete', spokenText: 'Stage complete' });
+  }
 
   renderMainCornerCard({ type: 'finish' }, 0);
   renderAfterCallCard(null, 0);
@@ -1696,6 +2148,8 @@ function renderTimesList() {
 }
 
 async function repeatSavedRoute(item) {
+  unlockSpeech();
+  state.voiceEngine?.unlock();
   if (!item.waypoints || item.waypoints.length < 2) {
     showError('Saved route has invalid waypoints.');
     return;
@@ -2042,6 +2496,7 @@ async function handleReroute(currentPos) {
 
 async function handleTryDemo() {
   unlockSpeech();
+  state.voiceEngine?.unlock();
   state.settings.demoMode = true;
   saveSettings();
   syncSettingsUI();
@@ -2072,7 +2527,7 @@ function bindEvents() {
       window.location.reload();
     }
   });
-  el.checkVoiceChip?.addEventListener('click', () => testVoice('Co-driver ready'));
+  el.checkVoiceChip?.addEventListener('click', () => testVoice('right three, eighty, left five tightens to two'));
   el.testVoiceBtn?.addEventListener('click', () => testVoice());
   el.exportLogBtn?.addEventListener('click', exportLatestDriveLog);
 
@@ -2087,7 +2542,30 @@ function bindEvents() {
   el.undoWpBtn.addEventListener('click', undoWaypoint);
   el.calcRouteBtn.addEventListener('click', () => planWaypointsRoute(state.waypoints));
 
+  el.destInput.addEventListener('pointerdown', (e) => {
+    if (isDrivingLocked()) {
+      e.preventDefault();
+      el.destInput.blur();
+      el.lockModal?.classList.remove('hidden');
+    }
+  });
+
+  el.destInput.addEventListener('click', () => {
+    if (isDrivingLocked()) {
+      el.destInput.blur();
+      el.lockModal?.classList.remove('hidden');
+    }
+  });
+
+  el.destInput.addEventListener('focus', () => {
+    if (isDrivingLocked()) {
+      el.destInput.blur();
+      el.lockModal?.classList.remove('hidden');
+    }
+  });
+
   el.destInput.addEventListener('input', () => {
+    if (isDrivingLocked()) return;
     clearTimeout(state.searchTimer);
     const query = el.destInput.value.trim();
     if (query.length < 2) {
@@ -2144,9 +2622,13 @@ function bindEvents() {
   el.voiceCalloutsToggle.addEventListener('change', () => {
     state.settings.voiceEnabled = el.voiceCalloutsToggle.checked;
     saveSettings();
+    syncSettingsUI();
     rebuildPaceNotes();
-    if (!state.settings.voiceEnabled && isSpeechSupported()) {
-      window.speechSynthesis.cancel();
+    if (!state.settings.voiceEnabled) {
+      state.voiceEngine?.stop();
+      if (isSpeechSupported()) {
+        window.speechSynthesis.cancel();
+      }
     }
   });
 
@@ -2159,10 +2641,59 @@ function bindEvents() {
     });
   }
 
-  el.voiceSelect.addEventListener('change', () => {
-    state.settings.voiceURI = el.voiceSelect.value;
+  for (const btn of el.voiceStyleButtons) {
+    btn.addEventListener('click', () => {
+      state.settings.voiceStyle = btn.dataset.style;
+      saveSettings();
+      syncSettingsUI();
+    });
+  }
+
+  el.voiceVolumeSlider?.addEventListener('input', () => {
+    const pct = Math.max(0, Math.min(100, Number(el.voiceVolumeSlider.value) || 0));
+    state.settings.voiceVolume = pct / 100;
+    if (el.voiceVolumeVal) el.voiceVolumeVal.textContent = `${pct}%`;
+    updateSliderFill(el.voiceVolumeSlider);
+    state.voiceEngine?.setSettings({ volume: state.settings.voiceVolume });
     saveSettings();
-    rebuildPaceNotes();
+  });
+
+  el.voiceLangSelect?.addEventListener('change', () => {
+    state.settings.voiceLang = el.voiceLangSelect.value;
+    saveSettings();
+  });
+
+  el.passengerModeToggle?.addEventListener('change', () => {
+    if (el.passengerModeToggle.checked) {
+      el.passengerModeToggle.checked = false;
+      el.passengerModal?.classList.remove('hidden');
+    } else {
+      state.passengerMode = false;
+      applyDrivingLockUI();
+    }
+  });
+
+  el.passengerCancelBtn?.addEventListener('click', () => {
+    state.passengerMode = false;
+    if (el.passengerModeToggle) el.passengerModeToggle.checked = false;
+    el.passengerModal?.classList.add('hidden');
+    applyDrivingLockUI();
+  });
+
+  el.passengerConfirmBtn?.addEventListener('click', () => {
+    state.passengerMode = true;
+    if (el.passengerModeToggle) el.passengerModeToggle.checked = true;
+    el.passengerModal?.classList.add('hidden');
+    applyDrivingLockUI();
+  });
+
+  el.lockOkBtn?.addEventListener('click', () => {
+    el.lockModal?.classList.add('hidden');
+  });
+
+  el.lockVoiceBtn?.addEventListener('click', () => {
+    el.lockModal?.classList.add('hidden');
+    openVoiceSearch();
   });
 
   for (const item of el.cornerSliders) {
@@ -2197,7 +2728,7 @@ function bindEvents() {
   });
 
   if (isSpeechSupported()) {
-    window.speechSynthesis.addEventListener('voiceschanged', populateVoices);
+    window.speechSynthesis.addEventListener('voiceschanged', refreshPreDriveChips);
   }
 }
 
@@ -2211,15 +2742,32 @@ function bootstrap() {
     showError(msg);
   });
 
+  state.voiceEngine = new VoiceEngine({
+    voiceId: state.settings.voiceId || getDefaultVoiceId(),
+    style: state.settings.voiceStyle || DEFAULT_VOICE_STYLE,
+    volume: state.settings.voiceVolume ?? 1.0,
+    enabled: state.settings.voiceEnabled !== false,
+    speechRate: state.settings.speechRate,
+    onFallbackSpeech: (text) => speakWebSpeechFallback(text),
+    onFallbackNotice: () => {
+      if (!state.fallbackNoticeShown) {
+        state.fallbackNoticeShown = true;
+        showError('Voice pack unavailable — using device speech fallback.');
+      }
+    },
+  });
+
+  renderVoicePicker();
   syncSettingsUI();
   bindEvents();
   initDisclaimer();
   initVoiceSearch();
-  populateVoices();
+  refreshPreDriveChips();
   renderWaypointMarkers();
   renderTimesList();
   registerServiceWorker();
   initMapsAndSearch();
+  startBackgroundLockMonitor();
 }
 
 try {

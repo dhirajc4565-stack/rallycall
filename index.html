@@ -63,7 +63,7 @@
               autocomplete="off"
             />
             <button id="mic-search-btn" class="mic-btn" type="button" aria-label="Voice destination search" title="Voice search">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
                 <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
                 <line x1="12" y1="19" x2="12" y2="23"></line>
@@ -71,6 +71,10 @@
               </svg>
             </button>
             <ul id="search-results" class="search-results smoked-glass hidden" role="listbox"></ul>
+          </div>
+          <div id="plan-status-pills" class="plan-status-pills">
+            <span id="driving-lock-chip" class="status-chip status-chip-lock smoked-glass hidden">Driving lock</span>
+            <span id="voice-tip-chip" class="status-chip smoked-glass hidden">Use Chrome for voice search</span>
           </div>
         </header>
 
@@ -220,9 +224,39 @@
                 <button type="button" class="seg-btn" data-lead="4">Late</button>
               </div>
             </div>
+            <div class="setting-row">
+              <label for="passenger-mode-toggle">Passenger mode</label>
+              <input id="passenger-mode-toggle" type="checkbox" class="toggle" />
+            </div>
             <div class="setting-row setting-row-select">
-              <label for="voice-select">Voice</label>
-              <select id="voice-select" class="compact-select"></select>
+              <label for="voice-lang-select">Voice Language</label>
+              <select id="voice-lang-select" class="compact-select">
+                <option value="en-IN">English (India)</option>
+                <option value="hi-IN">Hindi (India)</option>
+                <option value="mr-IN">Marathi (India)</option>
+                <option value="en-US">English (US)</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <span>Voice Style</span>
+              <div id="voice-style-seg" class="seg-control" role="group" aria-label="Voice Style">
+                <button type="button" class="seg-btn active" data-style="natural">Natural</button>
+                <button type="button" class="seg-btn" data-style="radio">Radio</button>
+                <button type="button" class="seg-btn" data-style="basic">Basic</button>
+              </div>
+            </div>
+            <div class="setting-row setting-row-block">
+              <div class="setting-row-head">
+                <span>Co-Driver Voice</span>
+              </div>
+              <div id="voice-picker-grid" class="voice-picker-grid" role="radiogroup" aria-label="Co-Driver Voice"></div>
+            </div>
+            <div class="setting-row">
+              <label for="voice-volume-slider">Callout volume</label>
+              <div class="volume-control">
+                <input id="voice-volume-slider" class="rally-range" type="range" min="0" max="100" step="5" value="100" />
+                <span id="voice-volume-val" class="volume-val">100%</span>
+              </div>
             </div>
             <div class="setting-row">
               <span>Voice Check</span>
@@ -267,7 +301,7 @@
             </div>
             <div class="setting-row">
               <span>App Version</span>
-              <span id="app-version-label" class="version-label">v1.4.0</span>
+              <span id="app-version-label" class="version-label">v1.5.0</span>
             </div>
           </section>
         </div>
@@ -475,6 +509,83 @@
         <footer class="modal-footer modal-footer-split">
           <button id="finish-cancel-btn" class="btn btn-secondary-pill" type="button">Cancel</button>
           <button id="finish-save-btn" class="btn btn-primary" type="button">Save</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- VOICE LISTENING OVERLAY -->
+    <div id="voice-overlay" class="voice-overlay hidden" role="dialog" aria-modal="true" aria-label="Voice search">
+      <div id="voice-listening-stage" class="voice-stage">
+        <div class="voice-mic-orb">
+          <svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+            <line x1="12" y1="19" x2="12" y2="23"></line>
+            <line x1="8" y1="23" x2="16" y2="23"></line>
+          </svg>
+        </div>
+        <div class="voice-bars" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div id="voice-status-label" class="voice-status-label">Listening...</div>
+        <div id="voice-transcript" class="voice-transcript">Speak destination</div>
+        <button id="voice-cancel-btn" class="btn btn-secondary-pill voice-cancel-btn" type="button">Cancel</button>
+      </div>
+
+      <div id="voice-confirm-stage" class="voice-stage hidden">
+        <div class="voice-confirm-card smoked-glass">
+          <span class="stat-label">DESTINATION MATCH</span>
+          <div id="voice-match-title" class="voice-match-title">Set destination: —</div>
+          <div id="voice-match-sub" class="voice-match-sub"></div>
+          <div class="voice-auto-track">
+            <div id="voice-auto-fill" class="voice-auto-fill"></div>
+          </div>
+          <div class="voice-confirm-actions">
+            <button id="voice-other-btn" class="btn btn-secondary-pill" type="button">Other results</button>
+            <button id="voice-confirm-cancel-btn" class="btn btn-secondary-pill" type="button">Cancel</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="voice-alts-stage" class="voice-stage hidden">
+        <div class="voice-alts-header">Select destination</div>
+        <ul id="voice-alts-list" class="voice-alts-list"></ul>
+        <button id="voice-alts-close-btn" class="btn btn-secondary-pill voice-cancel-btn" type="button">Cancel</button>
+      </div>
+    </div>
+
+    <!-- DRIVING LOCK MODAL -->
+    <div id="lock-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="lock-modal-title">
+      <div class="modal-card smoked-glass">
+        <header class="modal-header">
+          <h2 id="lock-modal-title">Driving lock</h2>
+        </header>
+        <div class="modal-body">
+          <p class="disclaimer-text">
+            You're moving. For safety, typing is turned off. Pull over to type, or use voice search.
+          </p>
+        </div>
+        <footer class="modal-footer modal-footer-split">
+          <button id="lock-ok-btn" class="btn btn-secondary-pill" type="button">OK</button>
+          <button id="lock-voice-btn" class="btn btn-primary" type="button">Use voice</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- PASSENGER MODE CONFIRM MODAL -->
+    <div id="passenger-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="passenger-modal-title">
+      <div class="modal-card smoked-glass">
+        <header class="modal-header">
+          <h2 id="passenger-modal-title">Passenger mode</h2>
+        </header>
+        <div class="modal-body">
+          <p class="disclaimer-text">
+            Only turn this on if you are a passenger. The driver must never use the phone while driving.
+          </p>
+        </div>
+        <footer class="modal-footer modal-footer-split">
+          <button id="passenger-cancel-btn" class="btn btn-secondary-pill" type="button">Cancel</button>
+          <button id="passenger-confirm-btn" class="btn btn-primary" type="button">Turn On</button>
         </footer>
       </div>
     </div>
