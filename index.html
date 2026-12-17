@@ -3,13 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0d10" />
+  <meta name="theme-color" content="#060911" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>RallyCall — Virtual Rally Co-Driver</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+  />
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -29,175 +35,453 @@
       <button id="error-close" class="icon-btn" aria-label="Dismiss error">&times;</button>
     </div>
 
-    <!-- PLAN SCREEN -->
-    <main id="plan-screen" class="screen active">
-      <header class="plan-header">
-        <div class="brand">
-          <span class="brand-badge">RC</span>
-          <div>
-            <h1>RallyCall</h1>
-            <p class="subtitle">Virtual Co-Driver</p>
-          </div>
-        </div>
-        <button id="settings-btn" class="btn btn-ghost" aria-label="Open Settings">Settings</button>
-      </header>
+    <button id="sw-update-banner" class="update-banner smoked-glass hidden" type="button">
+      Update available, tap to reload
+    </button>
 
-      <div class="search-panel">
-        <div class="search-box-wrap">
-          <label for="destination-input" class="sr-only">Destination</label>
-          <input
-            id="destination-input"
-            type="text"
-            placeholder="Search destination..."
-            autocomplete="off"
-          />
-          <ul id="search-results" class="search-results hidden" role="listbox"></ul>
-        </div>
-        <div id="demo-badge" class="pill pill-demo hidden">DEMO</div>
-      </div>
-
-      <div id="plan-map" class="plan-map">
-        <div id="map-placeholder" class="map-placeholder">
-          <p>Loading map...</p>
-        </div>
-      </div>
-
-      <section id="route-summary" class="route-summary hidden">
-        <div class="summary-stats">
-          <div>
-            <span class="stat-label">Distance</span>
-            <strong id="summary-distance">—</strong>
-          </div>
-          <div>
-            <span class="stat-label">Corners</span>
-            <strong id="summary-corners">—</strong>
-          </div>
-          <div>
-            <span class="stat-label">Notes</span>
-            <strong id="summary-notes">—</strong>
+    <div id="tab-views" class="tab-views">
+      <!-- PLAN SCREEN -->
+      <main id="plan-screen" class="screen active">
+        <div id="plan-map" class="plan-map">
+          <div id="map-placeholder" class="map-placeholder">
+            <div id="map-spinner" class="map-spinner" aria-hidden="true"></div>
+            <p id="map-placeholder-text">Loading map...</p>
           </div>
         </div>
 
-        <button id="toggle-debug-btn" class="btn btn-link" type="button">
-          Show detected corners
-        </button>
-
-        <div id="debug-corners-panel" class="debug-panel hidden">
-          <ul id="debug-corners-list" class="debug-list"></ul>
-        </div>
-      </section>
-
-      <footer class="plan-footer">
-        <button id="start-btn" class="btn btn-primary btn-lg" disabled>
-          Start Co-Driver
-        </button>
-      </footer>
-    </main>
-
-    <!-- DRIVE SCREEN -->
-    <main id="drive-screen" class="screen">
-      <header class="drive-header">
-        <div class="drive-status">
-          <span id="drive-mode-pill" class="pill">LIVE GPS</span>
-          <span id="reroute-pill" class="pill pill-warn hidden">REROUTING...</span>
-        </div>
-        <button id="stop-btn" class="btn btn-danger">STOP</button>
-      </header>
-
-      <section class="call-hero">
-        <div id="caution-badge" class="caution-badge hidden">CAUTION</div>
-        <div id="next-call-text" class="next-call-text">READY</div>
-        <div id="next-call-distance" class="next-call-distance">—</div>
-        <div id="spoken-caption" class="spoken-caption">Waiting for route start...</div>
-      </section>
-
-      <section class="drive-metrics">
-        <div class="metric-card">
-          <span class="metric-label">SPEED</span>
-          <div class="metric-value-row">
-            <strong id="current-speed" class="metric-value">0</strong>
-            <span id="speed-unit" class="metric-unit">km/h</span>
+        <header class="plan-top-float">
+          <div class="search-box-wrap smoked-glass">
+            <svg class="search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <label for="destination-input" class="sr-only">Search place or tap map to add waypoints</label>
+            <input
+              id="destination-input"
+              type="text"
+              placeholder="Search place or tap map to add waypoints..."
+              autocomplete="off"
+            />
+            <button id="mic-search-btn" class="mic-btn" type="button" aria-label="Voice destination search" title="Voice search">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                <line x1="12" y1="19" x2="12" y2="23"></line>
+                <line x1="8" y1="23" x2="16" y2="23"></line>
+              </svg>
+            </button>
+            <ul id="search-results" class="search-results smoked-glass hidden" role="listbox"></ul>
           </div>
-        </div>
-        <div class="metric-card">
-          <span class="metric-label">STAGE LEFT</span>
-          <div class="metric-value-row">
-            <strong id="stage-remaining" class="metric-value">—</strong>
-          </div>
-        </div>
-      </section>
-
-      <div id="demo-controls" class="demo-controls hidden">
-        <label for="drive-demo-speed">Demo Speed: <strong id="drive-demo-speed-val">60</strong> km/h</label>
-        <input id="drive-demo-speed" type="range" min="20" max="140" step="5" value="60" />
-      </div>
-
-      <div id="drive-map" class="drive-map"></div>
-    </main>
-
-    <!-- SETTINGS MODAL -->
-    <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-      <div class="modal-card">
-        <header class="modal-header">
-          <h2 id="settings-title">Settings</h2>
-          <button id="settings-close" class="icon-btn" aria-label="Close Settings">&times;</button>
         </header>
 
-        <div class="modal-body">
-          <div class="field">
-            <label for="voice-select">Voice</label>
-            <select id="voice-select"></select>
+        <div class="map-right-controls">
+          <div class="zoom-capsule smoked-glass">
+            <button id="plan-zoom-in" type="button" class="map-ctrl-btn" aria-label="Zoom in">+</button>
+            <span class="capsule-divider"></span>
+            <button id="plan-zoom-out" type="button" class="map-ctrl-btn" aria-label="Zoom out">&minus;</button>
           </div>
-
-          <div class="field">
-            <label for="speech-rate">Speech Rate: <strong id="speech-rate-val">1.05</strong>x</label>
-            <input id="speech-rate" type="range" min="0.7" max="1.5" step="0.05" value="1.05" />
-          </div>
-
-          <div class="field">
-            <label for="call-style">Call Style</label>
-            <select id="call-style">
-              <option value="rally">Rally Numbers (1–6)</option>
-              <option value="simple">Simple (Easy / Medium / Hard)</option>
-            </select>
-          </div>
-
-          <div class="field">
-            <label for="units-select">Distance &amp; Speed Units</label>
-            <select id="units-select">
-              <option value="metric">Metric (m, km/h)</option>
-              <option value="imperial">Imperial (yd, mph)</option>
-            </select>
-          </div>
-
-          <div class="field">
-            <label for="lead-time">Lead Time: <strong id="lead-time-val">6</strong> s</label>
-            <input id="lead-time" type="range" min="3" max="12" step="1" value="6" />
-          </div>
-
-          <div class="field field-toggle">
-            <div>
-              <label for="demo-mode-toggle">Demo Mode</label>
-              <p class="field-hint">Simulate driving along the route at a set speed without GPS</p>
-            </div>
-            <input id="demo-mode-toggle" type="checkbox" class="toggle" />
-          </div>
-
-          <div class="field">
-            <label for="demo-speed">Demo Speed: <strong id="demo-speed-val">60</strong> km/h</label>
-            <input id="demo-speed" type="range" min="20" max="140" step="5" value="60" />
-          </div>
+          <button id="gps-orb-btn" type="button" class="gps-orb smoked-glass" aria-label="Center on GPS location" title="Center on GPS">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <circle cx="12" cy="12" r="7"></circle>
+              <line x1="12" y1="2" x2="12" y2="5"></line>
+              <line x1="12" y1="19" x2="12" y2="22"></line>
+              <line x1="2" y1="12" x2="5" y2="12"></line>
+              <line x1="19" y1="12" x2="22" y2="12"></line>
+            </svg>
+          </button>
         </div>
 
-        <footer class="modal-footer">
-          <button id="settings-done" class="btn btn-primary">Done</button>
+        <section class="plan-bottom-sheet smoked-glass">
+          <div class="builder-row">
+            <div class="wp-status">
+              <span class="wp-dot"></span>
+              <span id="waypoint-count-pill" class="wp-pill">0 Waypoints</span>
+            </div>
+            <div class="builder-btns">
+              <button id="undo-wp-btn" class="btn-secondary-pill" type="button" disabled>Undo</button>
+              <button id="calc-route-btn" class="btn-secondary-pill" type="button" disabled>Calculate</button>
+            </div>
+          </div>
+
+          <div class="sheet-stats">
+            <div class="sheet-stat">
+              <span class="stat-label">DISTANCE</span>
+              <strong id="summary-distance" class="stat-val">&mdash;</strong>
+            </div>
+            <div class="sheet-stat sheet-stat-divider">
+              <span class="stat-label">CORNERS</span>
+              <strong id="summary-corners" class="stat-val">&mdash;</strong>
+            </div>
+          </div>
+
+          <div id="debug-wrap" class="debug-wrap hidden">
+            <button id="toggle-debug-btn" class="btn-link" type="button">
+              Show detected corners
+            </button>
+            <div id="debug-corners-panel" class="debug-panel hidden">
+              <ul id="debug-corners-list" class="debug-list"></ul>
+            </div>
+          </div>
+
+          <div class="precheck-row" aria-label="Pre-drive check">
+            <span id="check-gps-chip" class="check-chip">GPS: None</span>
+            <button id="check-voice-chip" class="check-chip check-chip-btn" type="button">Voice: OK</button>
+            <span id="check-wakelock-chip" class="check-chip">Screen lock: OK</span>
+          </div>
+
+          <div class="sheet-actions">
+            <button id="try-demo-btn" class="btn btn-secondary-pill" type="button">
+              Try Demo
+            </button>
+            <button id="start-btn" class="btn btn-primary" type="button" disabled>
+              Start Stage &rarr;
+            </button>
+          </div>
+        </section>
+      </main>
+
+      <!-- SAVED TIMES SCREEN -->
+      <main id="times-screen" class="screen screen-scroll topo-bg">
+        <header class="tab-header">
+          <h1>Saved Times</h1>
+          <span id="times-count" class="runs-pill smoked-glass">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="13" r="8"></circle>
+              <polyline points="12 9 12 13 14.5 14.5"></polyline>
+              <path d="M9 2h6"></path>
+            </svg>
+            <span id="times-count-text">0 Runs</span>
+          </span>
+        </header>
+
+        <div id="times-empty" class="empty-card smoked-glass">
+          <p>No saved stages yet.</p>
+          <p class="field-hint">Finish a route and tap Save to record your stage time and speed trace.</p>
+        </div>
+
+        <ul id="times-list" class="times-list"></ul>
+      </main>
+
+      <!-- SETTINGS SCREEN -->
+      <main id="settings-screen" class="screen screen-scroll topo-bg">
+        <header class="tab-header">
+          <h1>Settings</h1>
+          <span class="settings-header-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="8" r="4"></circle>
+              <path d="M4 20a8 8 0 0 1 12-6.9"></path>
+              <circle cx="18" cy="17" r="2.2"></circle>
+              <path d="M18 13.8v1M18 19.2v1M14.8 17h1M20.2 17h1"></path>
+            </svg>
+          </span>
+        </header>
+
+        <div class="settings-cards">
+          <section class="settings-card smoked-glass">
+            <div class="card-section-title">
+              <span class="section-badge">HUD</span>
+              <span>DISPLAY &amp; HUD</span>
+            </div>
+            <div class="setting-row">
+              <label for="oled-mode-toggle">OLED Track Mode</label>
+              <input id="oled-mode-toggle" type="checkbox" class="toggle" />
+            </div>
+            <div class="setting-row">
+              <label for="mirror-mode-toggle">Windshield Mirror</label>
+              <input id="mirror-mode-toggle" type="checkbox" class="toggle" />
+            </div>
+            <div class="setting-row">
+              <span>Units</span>
+              <div id="units-seg" class="seg-control" role="group" aria-label="Units">
+                <button type="button" class="seg-btn active" data-units="metric">km/h</button>
+                <button type="button" class="seg-btn" data-units="imperial">mph</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-card smoked-glass">
+            <div class="card-section-title">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M12 3a7 7 0 0 0-7 7v4a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-4a7 7 0 0 0-7-7z"></path>
+                <path d="M8 12h8"></path>
+              </svg>
+              <span>CO-DRIVER</span>
+            </div>
+            <div class="setting-row">
+              <label for="voice-callouts-toggle">Voice Callouts</label>
+              <input id="voice-callouts-toggle" type="checkbox" class="toggle" />
+            </div>
+            <div class="setting-row">
+              <span>Callout Timing</span>
+              <div id="timing-seg" class="seg-control" role="group" aria-label="Callout Timing">
+                <button type="button" class="seg-btn" data-lead="8">Early</button>
+                <button type="button" class="seg-btn active" data-lead="6">Normal</button>
+                <button type="button" class="seg-btn" data-lead="4">Late</button>
+              </div>
+            </div>
+            <div class="setting-row setting-row-select">
+              <label for="voice-select">Voice</label>
+              <select id="voice-select" class="compact-select"></select>
+            </div>
+            <div class="setting-row">
+              <span>Voice Check</span>
+              <button id="test-voice-btn" class="btn-secondary-pill" type="button">Test voice</button>
+            </div>
+          </section>
+
+          <section class="settings-card smoked-glass">
+            <div class="card-section-title">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 18v-5a5 5 0 0 1 5-5h6"></path>
+                <path d="M15 5l3 3-3 3"></path>
+              </svg>
+              <span>CORNER SPEEDS</span>
+            </div>
+            <div class="speed-slider-row">
+              <span class="sev-pill sev-bg-1">1</span>
+              <span id="corner-speed-val-1" class="speed-slider-val">35 km/h</span>
+              <input id="corner-speed-1" class="rally-range" type="range" min="15" max="70" step="5" value="35" />
+            </div>
+            <div class="speed-slider-row">
+              <span class="sev-pill sev-bg-2">2</span>
+              <span id="corner-speed-val-2" class="speed-slider-val">50 km/h</span>
+              <input id="corner-speed-2" class="rally-range" type="range" min="25" max="90" step="5" value="50" />
+            </div>
+            <div class="speed-slider-row">
+              <span class="sev-pill sev-bg-3">3</span>
+              <span id="corner-speed-val-3" class="speed-slider-val">70 km/h</span>
+              <input id="corner-speed-3" class="rally-range" type="range" min="35" max="115" step="5" value="70" />
+            </div>
+            <div class="speed-slider-row">
+              <span class="sev-pill sev-bg-5">4</span>
+              <span id="corner-speed-val-4" class="speed-slider-val">90 km/h</span>
+              <input id="corner-speed-4" class="rally-range" type="range" min="45" max="140" step="5" value="90" />
+            </div>
+          </section>
+
+          <section class="settings-card smoked-glass">
+            <div class="setting-row" style="border-top:none;padding-top:0;">
+              <span>Field Telemetry</span>
+              <button id="export-log-btn" class="btn-secondary-pill" type="button">Export drive log</button>
+            </div>
+            <div class="setting-row">
+              <span>App Version</span>
+              <span id="app-version-label" class="version-label">v1.4.0</span>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <!-- UNIVERSAL FLOATING BOTTOM NAV -->
+    <nav id="bottom-nav" class="bottom-nav smoked-glass" aria-label="Main navigation">
+      <button type="button" class="nav-btn active" data-tab="plan">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"></polygon>
+          <line x1="9" y1="3" x2="9" y2="18"></line>
+          <line x1="15" y1="6" x2="15" y2="21"></line>
+        </svg>
+        <span>Plan</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="times">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="13" r="8"></circle>
+          <polyline points="12 9 12 13 15 15"></polyline>
+          <path d="M9 2h6"></path>
+        </svg>
+        <span>Times</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="settings">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+        <span>Settings</span>
+      </button>
+    </nav>
+
+    <!-- LIVE STAGE HUD (TRACK MODE) -->
+    <main id="drive-screen" class="screen">
+      <div class="drive-map-viewport">
+        <div id="drive-map-rotator" class="drive-map-rotator">
+          <div id="drive-map" class="drive-map"></div>
+        </div>
+        <!-- Top-down silver rally car SVG fixed at lower third -->
+        <div class="car-puck" aria-hidden="true">
+          <svg viewBox="0 0 40 68" width="34" height="58" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="rallySilver" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stop-color="#9ca3af"/>
+                <stop offset="35%" stop-color="#f3f4f6"/>
+                <stop offset="65%" stop-color="#e5e7eb"/>
+                <stop offset="100%" stop-color="#6b7280"/>
+              </linearGradient>
+            </defs>
+            <!-- Wheels -->
+            <rect x="2" y="12" width="4" height="12" rx="1.5" fill="#111827"/>
+            <rect x="34" y="12" width="4" height="12" rx="1.5" fill="#111827"/>
+            <rect x="2" y="44" width="4" height="12" rx="1.5" fill="#111827"/>
+            <rect x="34" y="44" width="4" height="12" rx="1.5" fill="#111827"/>
+            <!-- Body -->
+            <path d="M9 6 Q20 2 31 6 L34 18 L34 56 Q20 62 6 56 L6 18 Z" fill="url(#rallySilver)" stroke="#1f2937" stroke-width="1.2"/>
+            <!-- Hood vents -->
+            <rect x="14" y="11" width="12" height="5" rx="1.5" fill="#1f2937" opacity="0.65"/>
+            <!-- Windshield & Roof -->
+            <path d="M10 22 Q20 19 30 22 L28 31 Q20 29 12 31 Z" fill="#0f172a"/>
+            <rect x="12" y="30" width="16" height="14" rx="3" fill="#d1d5db" stroke="#4b5563" stroke-width="0.8"/>
+            <!-- Rear window & spoiler -->
+            <path d="M12 45 L28 45 L29 51 L11 51 Z" fill="#0f172a"/>
+            <rect x="7" y="55" width="26" height="4.5" rx="1.5" fill="#111827" stroke="#e85d04" stroke-width="0.9"/>
+            <!-- Headlights -->
+            <rect x="9" y="5" width="5" height="2" rx="1" fill="#fef08a"/>
+            <rect x="26" y="5" width="5" height="2" rx="1" fill="#fef08a"/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="hud-overlay">
+        <header class="hud-top-bar">
+          <div class="hud-top-left">
+            <button id="hud-mirror-btn" class="hud-pill smoked-glass" type="button" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M4 10l2-5h12l2 5v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6z"></path>
+                <line x1="8" y1="13" x2="16" y2="13"></line>
+              </svg>
+              <span>MIRROR</span>
+            </button>
+            <span id="hud-gps-chip" class="hud-pill smoked-glass hud-gps-chip">GPS: None</span>
+          </div>
+          <div id="demo-speed-btns" class="demo-speed-capsule smoked-glass hidden">
+            <button type="button" class="mult-btn active" data-mult="1">X1</button>
+            <button type="button" class="mult-btn" data-mult="4">X4</button>
+            <button type="button" class="mult-btn" data-mult="16">X16</button>
+          </div>
+        </header>
+
+        <section id="next-call-card" class="pacenote-card smoked-glass sev-blue">
+          <div class="pacenote-main">
+            <div id="next-corner-tile" class="turn-tile" aria-hidden="true"></div>
+            <div class="pacenote-copy">
+              <div class="pacenote-top-row">
+                <span id="next-call-distance" class="pacenote-dist">0 m</span>
+                <span id="next-target-speed" class="target-speed-tag hidden"></span>
+              </div>
+              <div class="pacenote-sub-row">
+                <span id="next-call-dir" class="pacenote-title">Ready</span>
+                <span id="next-call-mods" class="pacenote-mods"></span>
+              </div>
+            </div>
+          </div>
+          <div class="pacenote-progress-wrap">
+            <div class="pacenote-progress-track">
+              <div id="next-call-progress" class="pacenote-progress-fill"></div>
+              <div id="next-call-dot" class="pacenote-progress-dot"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="after-call-card" class="next-pill smoked-glass sev-blue">
+          <span class="next-pill-label">NEXT</span>
+          <div id="after-corner-chip" class="next-chip" aria-hidden="true"></div>
+          <span id="after-call-text" class="next-pill-title">&mdash;</span>
+          <span id="after-call-distance" class="next-pill-dist">&mdash;</span>
+        </section>
+
+        <div class="hud-middle">
+          <!-- Left-edge vertical progress rail -->
+          <div class="route-rail smoked-glass" aria-label="Route progress">
+            <div class="route-rail-ticks" aria-hidden="true"></div>
+            <div class="route-rail-track">
+              <div id="route-rail-fill" class="route-rail-fill"></div>
+              <div id="route-rail-dot" class="route-rail-dot"></div>
+            </div>
+          </div>
+          <div class="map-attrib-overlay">&copy; OpenStreetMap contributors</div>
+        </div>
+
+        <section class="cockpit-dock smoked-glass">
+          <div class="dock-metric">
+            <span class="dock-label">SPEED</span>
+            <div class="dock-val-row">
+              <strong id="current-speed" class="dock-value">0</strong>
+              <span id="speed-unit" class="dock-unit">km/h</span>
+            </div>
+          </div>
+          <div class="dock-divider"></div>
+          <div class="dock-metric">
+            <span class="dock-label">TIME</span>
+            <div class="dock-val-row">
+              <strong id="elapsed-time" class="dock-value">00:00</strong>
+            </div>
+          </div>
+          <div class="dock-divider"></div>
+          <div class="dock-metric">
+            <span class="dock-label">DISTANCE</span>
+            <div class="dock-val-row">
+              <strong id="distance-driven" class="dock-value">0</strong>
+              <span id="distance-unit" class="dock-unit">m</span>
+            </div>
+          </div>
+          <button id="stop-btn" class="dock-stop-cap" type="button">
+            <span class="stop-square" aria-hidden="true"></span>
+            <span>STOP</span>
+          </button>
+        </section>
+      </div>
+    </main>
+
+    <!-- COUNTDOWN OVERLAY -->
+    <div id="countdown-overlay" class="countdown-overlay hidden" aria-live="assertive">
+      <div id="countdown-num" class="countdown-num">3</div>
+      <div id="countdown-sub" class="countdown-sub hidden"></div>
+      <button id="countdown-cancel" class="btn btn-secondary-pill countdown-cancel" type="button">Cancel</button>
+    </div>
+
+    <!-- FINISH MODAL -->
+    <div id="finish-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="finish-title">
+      <div class="modal-card smoked-glass">
+        <header class="modal-header">
+          <h2 id="finish-title">Route completed</h2>
+        </header>
+        <div class="modal-body">
+          <div class="finish-time-box">
+            <span class="stat-label">STAGE TIME</span>
+            <strong id="finish-time-display" class="finish-time-val">00:00.00</strong>
+          </div>
+          <div class="finish-stats-grid">
+            <div class="finish-stat-cell">
+              <span class="stat-label">TOP SPEED</span>
+              <strong id="finish-top-speed" class="finish-stat-val">&mdash;</strong>
+            </div>
+            <div class="finish-stat-cell">
+              <span class="stat-label">MIN SPEED</span>
+              <strong id="finish-min-speed" class="finish-stat-val">&mdash;</strong>
+            </div>
+            <div class="finish-stat-cell">
+              <span class="stat-label">AVG SPEED</span>
+              <strong id="finish-avg-speed" class="finish-stat-val">&mdash;</strong>
+            </div>
+            <div class="finish-stat-cell">
+              <span class="stat-label">DISTANCE</span>
+              <strong id="finish-distance" class="finish-stat-val">&mdash;</strong>
+            </div>
+          </div>
+          <div class="field">
+            <label for="finish-route-name">Stage Name</label>
+            <input id="finish-route-name" class="text-input" type="text" maxlength="60" placeholder="Enter route name..." />
+          </div>
+        </div>
+        <footer class="modal-footer modal-footer-split">
+          <button id="finish-cancel-btn" class="btn btn-secondary-pill" type="button">Cancel</button>
+          <button id="finish-save-btn" class="btn btn-primary" type="button">Save</button>
         </footer>
       </div>
     </div>
 
     <!-- DISCLAIMER MODAL -->
     <div id="disclaimer-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="disclaimer-title">
-      <div class="modal-card modal-disclaimer">
+      <div class="modal-card smoked-glass">
         <header class="modal-header">
           <h2 id="disclaimer-title">Safety Notice</h2>
         </header>
@@ -207,12 +491,28 @@
           </p>
         </div>
         <footer class="modal-footer">
-          <button id="disclaimer-accept" class="btn btn-primary btn-lg">I Understand</button>
+          <button id="disclaimer-accept" class="btn btn-primary">I Understand</button>
         </footer>
       </div>
     </div>
   </div>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js" onerror="document.getElementById('map-spinner')?.classList.add('hidden'); const t=document.getElementById('map-placeholder-text'); if(t) t.textContent='Failed to load app.js module.'; const b=document.getElementById('error-banner'); const et=document.getElementById('error-text'); if(b&&et){ et.textContent='Failed to load app.js module. Serve the project over HTTP and reload.'; b.classList.remove('hidden'); }"></script>
+  <script>
+    setTimeout(function () {
+      if (!window.__rallyBooted) {
+        var sp = document.getElementById('map-spinner');
+        if (sp) sp.classList.add('hidden');
+        var txt = document.getElementById('map-placeholder-text');
+        if (txt) txt.textContent = 'App failed to initialize. Check console or reload.';
+        var b = document.getElementById('error-banner');
+        var et = document.getElementById('error-text');
+        if (b && et) {
+          et.textContent = 'RallyCall failed to start cleanly. Please hard-refresh (Ctrl+Shift+R).';
+          b.classList.remove('hidden');
+        }
+      }
+    }, 6000);
+  </script>
 </body>
 </html>

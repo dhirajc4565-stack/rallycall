@@ -9,91 +9,181 @@ import {
   DemoDriver,
   isSpeechSupported,
   getAvailableVoices,
+  playFallbackBeep,
+  unlockSpeech,
 } from './caller.js';
 
+const APP_VERSION = 'v1.4.0 (build 20261217.1)';
 const STORAGE_SETTINGS_KEY = 'rallycall_settings_v1';
 const STORAGE_DISCLAIMER_KEY = 'rallycall_disclaimer_v1';
+const STORAGE_SAVED_ROUTES_KEY = 'rallycall_saved_routes_v1';
+const STORAGE_DRIVE_LOGS_KEY = 'rallycall_drive_logs_v1';
 
 const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const OSM_ATTRIBUTION = '&copy; OpenStreetMap contributors';
+const MIN_MOVING_SPEED_MPS = 5 / 3.6;
+
+const DEMO_STAGE_WAYPOINTS = [
+  { lat: 43.9776, lng: 7.3915, name: 'Col de Turini Start' },
+  { lat: 43.9502, lng: 7.3918, name: 'Col de Turini (Demo Stage)' },
+];
 
 const DEFAULT_SETTINGS = {
   voiceURI: '',
   speechRate: 1.05,
+  voiceEnabled: true,
   callStyle: 'rally',
   units: 'metric',
   leadSeconds: 6,
+  oledMode: false,
+  mirrorMode: false,
   demoMode: false,
   demoSpeedKmh: 60,
+  cornerSpeeds: { 1: 35, 2: 50, 3: 70, 4: 90 },
 };
 
 const state = {
   settings: loadSettings(),
+  savedRoutes: loadSavedRoutes(),
+  activeTab: 'plan',
+  expandedTimeId: null,
   planMap: null,
   driveMap: null,
+  planOutlinePolyline: null,
   planPolyline: null,
+  driveOutlinePolyline: null,
   drivePolyline: null,
-  carMarker: null,
   cornerMarkers: [],
+  waypointMarkers: [],
+  waypoints: [],
   origin: { lat: 37.7749, lng: -122.4194 },
   hasGpsOrigin: false,
-  destination: null,
+  routeLabel: '',
   analysis: null,
   paceNotes: [],
   caller: null,
   demoDriver: null,
+  demoMultiplier: 1,
   wakeLock: null,
   isDriving: false,
+  hasFinished: false,
+  driveStartMs: 0,
+  finishTimeMs: 0,
+  elapsedTimerId: null,
+  countdownTimers: [],
+  gpsWaitWatchId: null,
+  gpsWaitTimeoutId: null,
+  waitingSw: null,
+  currentDriveLog: null,
+  currentHeadingDeg: 0,
+  prevCarPos: null,
+  lastDriveZoom: 16.5,
+  lastZoomAtMs: 0,
+  lastCallKey: null,
+  runStats: {
+    topSpeedMps: 0,
+    minSpeedMps: Infinity,
+    avgSpeedMps: 0,
+    movingTimeMs: 0,
+    lastSampleMs: null,
+    lastDistM: 0,
+    lastTraceDistM: -100,
+    trace: [],
+  },
   searchTimer: null,
   searchAbort: null,
+  speechRec: null,
 };
 
 const el = {
   errorBanner: document.getElementById('error-banner'),
   errorText: document.getElementById('error-text'),
   errorClose: document.getElementById('error-close'),
+  swUpdateBanner: document.getElementById('sw-update-banner'),
+  bottomNav: document.getElementById('bottom-nav'),
+  navButtons: Array.from(document.querySelectorAll('.nav-btn')),
   planScreen: document.getElementById('plan-screen'),
+  timesScreen: document.getElementById('times-screen'),
+  settingsScreen: document.getElementById('settings-screen'),
   driveScreen: document.getElementById('drive-screen'),
   destInput: document.getElementById('destination-input'),
+  micSearchBtn: document.getElementById('mic-search-btn'),
   searchResults: document.getElementById('search-results'),
-  demoBadge: document.getElementById('demo-badge'),
   mapPlaceholder: document.getElementById('map-placeholder'),
-  routeSummary: document.getElementById('route-summary'),
+  mapSpinner: document.getElementById('map-spinner'),
+  mapPlaceholderText: document.getElementById('map-placeholder-text'),
+  planZoomIn: document.getElementById('plan-zoom-in'),
+  planZoomOut: document.getElementById('plan-zoom-out'),
+  gpsOrbBtn: document.getElementById('gps-orb-btn'),
+  wpCountPill: document.getElementById('waypoint-count-pill'),
+  undoWpBtn: document.getElementById('undo-wp-btn'),
+  calcRouteBtn: document.getElementById('calc-route-btn'),
   summaryDist: document.getElementById('summary-distance'),
   summaryCorners: document.getElementById('summary-corners'),
-  summaryNotes: document.getElementById('summary-notes'),
+  debugWrap: document.getElementById('debug-wrap'),
   toggleDebugBtn: document.getElementById('toggle-debug-btn'),
   debugPanel: document.getElementById('debug-corners-panel'),
   debugList: document.getElementById('debug-corners-list'),
+  tryDemoBtn: document.getElementById('try-demo-btn'),
   startBtn: document.getElementById('start-btn'),
-  settingsBtn: document.getElementById('settings-btn'),
+  checkGpsChip: document.getElementById('check-gps-chip'),
+  checkVoiceChip: document.getElementById('check-voice-chip'),
+  checkWakelockChip: document.getElementById('check-wakelock-chip'),
+  timesCountText: document.getElementById('times-count-text'),
+  timesEmpty: document.getElementById('times-empty'),
+  timesList: document.getElementById('times-list'),
+  hudMirrorBtn: document.getElementById('hud-mirror-btn'),
+  hudGpsChip: document.getElementById('hud-gps-chip'),
+  demoSpeedBtns: document.getElementById('demo-speed-btns'),
+  multButtons: Array.from(document.querySelectorAll('.mult-btn')),
   stopBtn: document.getElementById('stop-btn'),
-  driveModePill: document.getElementById('drive-mode-pill'),
-  reroutePill: document.getElementById('reroute-pill'),
-  callHero: document.querySelector('.call-hero'),
-  cautionBadge: document.getElementById('caution-badge'),
-  nextCallText: document.getElementById('next-call-text'),
+  nextCallCard: document.getElementById('next-call-card'),
+  nextCornerTile: document.getElementById('next-corner-tile'),
   nextCallDist: document.getElementById('next-call-distance'),
-  spokenCaption: document.getElementById('spoken-caption'),
+  nextTargetSpeed: document.getElementById('next-target-speed'),
+  nextCallDir: document.getElementById('next-call-dir'),
+  nextCallMods: document.getElementById('next-call-mods'),
+  nextCallProgress: document.getElementById('next-call-progress'),
+  nextCallDot: document.getElementById('next-call-dot'),
+  afterCallCard: document.getElementById('after-call-card'),
+  afterCornerChip: document.getElementById('after-corner-chip'),
+  afterCallText: document.getElementById('after-call-text'),
+  afterCallDist: document.getElementById('after-call-distance'),
+  routeRailFill: document.getElementById('route-rail-fill'),
+  routeRailDot: document.getElementById('route-rail-dot'),
+  driveMapRotator: document.getElementById('drive-map-rotator'),
   currentSpeed: document.getElementById('current-speed'),
   speedUnit: document.getElementById('speed-unit'),
-  stageRemaining: document.getElementById('stage-remaining'),
-  demoControls: document.getElementById('demo-controls'),
-  driveDemoSpeed: document.getElementById('drive-demo-speed'),
-  driveDemoSpeedVal: document.getElementById('drive-demo-speed-val'),
-  settingsModal: document.getElementById('settings-modal'),
-  settingsClose: document.getElementById('settings-close'),
-  settingsDone: document.getElementById('settings-done'),
+  elapsedTime: document.getElementById('elapsed-time'),
+  distanceDriven: document.getElementById('distance-driven'),
+  distanceUnit: document.getElementById('distance-unit'),
+  countdownOverlay: document.getElementById('countdown-overlay'),
+  countdownNum: document.getElementById('countdown-num'),
+  countdownSub: document.getElementById('countdown-sub'),
+  countdownCancel: document.getElementById('countdown-cancel'),
+  finishModal: document.getElementById('finish-modal'),
+  finishTimeDisplay: document.getElementById('finish-time-display'),
+  finishTopSpeed: document.getElementById('finish-top-speed'),
+  finishMinSpeed: document.getElementById('finish-min-speed'),
+  finishAvgSpeed: document.getElementById('finish-avg-speed'),
+  finishDistance: document.getElementById('finish-distance'),
+  finishRouteName: document.getElementById('finish-route-name'),
+  finishCancelBtn: document.getElementById('finish-cancel-btn'),
+  finishSaveBtn: document.getElementById('finish-save-btn'),
+  oledModeToggle: document.getElementById('oled-mode-toggle'),
+  mirrorModeToggle: document.getElementById('mirror-mode-toggle'),
+  unitsButtons: Array.from(document.querySelectorAll('#units-seg .seg-btn')),
+  voiceCalloutsToggle: document.getElementById('voice-callouts-toggle'),
+  timingButtons: Array.from(document.querySelectorAll('#timing-seg .seg-btn')),
   voiceSelect: document.getElementById('voice-select'),
-  speechRate: document.getElementById('speech-rate'),
-  speechRateVal: document.getElementById('speech-rate-val'),
-  callStyle: document.getElementById('call-style'),
-  unitsSelect: document.getElementById('units-select'),
-  leadTime: document.getElementById('lead-time'),
-  leadTimeVal: document.getElementById('lead-time-val'),
-  demoModeToggle: document.getElementById('demo-mode-toggle'),
-  demoSpeed: document.getElementById('demo-speed'),
-  demoSpeedVal: document.getElementById('demo-speed-val'),
+  testVoiceBtn: document.getElementById('test-voice-btn'),
+  exportLogBtn: document.getElementById('export-log-btn'),
+  appVersionLabel: document.getElementById('app-version-label'),
+  cornerSliders: [1, 2, 3, 4].map((sev) => ({
+    sev,
+    input: document.getElementById(`corner-speed-${sev}`),
+    valEl: document.getElementById(`corner-speed-val-${sev}`),
+  })),
   disclaimerModal: document.getElementById('disclaimer-modal'),
   disclaimerAccept: document.getElementById('disclaimer-accept'),
 };
@@ -101,15 +191,39 @@ const el = {
 function loadSettings() {
   try {
     const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
-    return raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : { ...DEFAULT_SETTINGS };
+    if (!raw) return { ...DEFAULT_SETTINGS, cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds } };
+    const parsed = JSON.parse(raw);
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds, ...(parsed.cornerSpeeds || {}) },
+    };
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds } };
   }
 }
 
 function saveSettings() {
   try {
     localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(state.settings));
+  } catch {
+    // Ignore storage quota issues.
+  }
+}
+
+function loadSavedRoutes() {
+  try {
+    const raw = localStorage.getItem(STORAGE_SAVED_ROUTES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedRoutes() {
+  try {
+    localStorage.setItem(STORAGE_SAVED_ROUTES_KEY, JSON.stringify(state.savedRoutes));
   } catch {
     // Ignore storage quota issues.
   }
@@ -124,16 +238,28 @@ function hideError() {
   el.errorBanner.classList.add('hidden');
 }
 
-function formatDistance(meters, units) {
+function formatDistanceParts(meters, units) {
   if (units === 'imperial') {
     const yards = meters * 1.09361;
     if (yards >= 1760) {
-      return `${(meters / 1609.344).toFixed(1)} mi`;
+      return { value: (meters / 1609.344).toFixed(1), unit: 'mi' };
     }
-    return `${Math.round(yards)} yd`;
+    return { value: String(Math.round(yards)), unit: 'yd' };
   }
   if (meters >= 1000) {
-    return `${(meters / 1000).toFixed(1)} km`;
+    return { value: (meters / 1000).toFixed(1), unit: 'km' };
+  }
+  return { value: String(Math.round(meters)), unit: 'm' };
+}
+
+function formatDistance(meters, units) {
+  const parts = formatDistanceParts(meters, units);
+  return `${parts.value} ${parts.unit}`;
+}
+
+function formatCallMeters(meters, units) {
+  if (units === 'imperial') {
+    return `${Math.round(meters * 1.09361)} yd`;
   }
   return `${Math.round(meters)} m`;
 }
@@ -145,23 +271,136 @@ function formatSpeed(speedMps, units) {
   return { value: Math.round(speedMps * 3.6), unit: 'km/h' };
 }
 
+function formatKmhInUnits(kmh, units) {
+  if (units === 'imperial') {
+    return `${Math.round(kmh * 0.621371)} mph`;
+  }
+  return `${Math.round(kmh)} km/h`;
+}
+
+function formatSpeedText(speedMps, units) {
+  const spd = formatSpeed(speedMps || 0, units);
+  return `${spd.value} ${spd.unit}`;
+}
+
+function formatElapsed(ms) {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const secs = String(totalSec % 60).padStart(2, '0');
+  return `${mins}:${secs}`;
+}
+
+function formatTimeCentis(ms) {
+  const clamped = Math.max(0, Math.round(ms / 10));
+  const cs = String(clamped % 100).padStart(2, '0');
+  const totalSec = Math.floor(clamped / 100);
+  const secs = String(totalSec % 60).padStart(2, '0');
+  const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  return `${mins}:${secs}.${cs}`;
+}
+
+function formatDeltaTenths(deltaMs) {
+  const tenthsTotal = Math.max(0, Math.round(deltaMs / 100));
+  const tenths = tenthsTotal % 10;
+  const totalSec = Math.floor(tenthsTotal / 10);
+  const secs = String(totalSec % 60).padStart(2, '0');
+  const mins = Math.floor(totalSec / 60);
+  return `+${mins}:${secs}.${tenths}`;
+}
+
+function computeRouteKey(waypoints, fallbackName = '') {
+  if (Array.isArray(waypoints) && waypoints.length >= 2) {
+    return waypoints.map((w) => `${Number(w.lat).toFixed(4)},${Number(w.lng).toFixed(4)}`).join('|');
+  }
+  return (fallbackName || '').trim().toLowerCase();
+}
+
+function bearingDeg(a, b) {
+  const toRad = Math.PI / 180;
+  const lat1 = a.lat * toRad;
+  const lat2 = b.lat * toRad;
+  const dLng = (b.lng - a.lng) * toRad;
+  const y = Math.sin(dLng) * Math.cos(lat2);
+  const x =
+    Math.cos(lat1) * Math.sin(lat2) -
+    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+function smoothAngleDeg(current, target, alpha = 0.35) {
+  const diff = ((target - current + 540) % 360) - 180;
+  return (current + diff * alpha + 360) % 360;
+}
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  el.planScreen.classList.toggle('active', tab === 'plan');
+  el.timesScreen.classList.toggle('active', tab === 'times');
+  el.settingsScreen.classList.toggle('active', tab === 'settings');
+  for (const btn of el.navButtons) {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+  }
+  if (tab === 'plan' && state.planMap) {
+    requestAnimationFrame(() => state.planMap.invalidateSize());
+  } else if (tab === 'times') {
+    renderTimesList();
+  }
+}
+
+function applyOledMode() {
+  document.body.classList.toggle('oled-mode', Boolean(state.settings.oledMode));
+}
+
+function applyMirrorMode() {
+  const mirrored = Boolean(state.settings.mirrorMode);
+  el.driveScreen.classList.toggle('mirrored', mirrored);
+  el.countdownOverlay.classList.toggle('mirrored', mirrored);
+  el.hudMirrorBtn.classList.toggle('active', mirrored);
+  el.hudMirrorBtn.setAttribute('aria-pressed', String(mirrored));
+  el.mirrorModeToggle.checked = mirrored;
+}
+
+function updateSliderFill(inputEl) {
+  const min = Number(inputEl.min) || 0;
+  const max = Number(inputEl.max) || 100;
+  const val = Number(inputEl.value) || 0;
+  const pct = ((val - min) / Math.max(1, max - min)) * 100;
+  inputEl.style.setProperty('--pct', `${pct}%`);
+}
+
 function syncSettingsUI() {
-  el.speechRate.value = state.settings.speechRate;
-  el.speechRateVal.textContent = Number(state.settings.speechRate).toFixed(2);
-  el.callStyle.value = state.settings.callStyle;
-  el.unitsSelect.value = state.settings.units;
-  el.leadTime.value = state.settings.leadSeconds;
-  el.leadTimeVal.textContent = String(state.settings.leadSeconds);
-  el.demoModeToggle.checked = state.settings.demoMode;
-  el.demoSpeed.value = state.settings.demoSpeedKmh;
-  el.demoSpeedVal.textContent = String(state.settings.demoSpeedKmh);
-  el.driveDemoSpeed.value = state.settings.demoSpeedKmh;
-  el.driveDemoSpeedVal.textContent = String(state.settings.demoSpeedKmh);
-  el.demoBadge.classList.toggle('hidden', !state.settings.demoMode);
+  el.oledModeToggle.checked = Boolean(state.settings.oledMode);
+  el.mirrorModeToggle.checked = Boolean(state.settings.mirrorMode);
+  el.voiceCalloutsToggle.checked = state.settings.voiceEnabled !== false;
+
+  for (const btn of el.unitsButtons) {
+    btn.classList.toggle('active', btn.dataset.units === state.settings.units);
+  }
+  for (const btn of el.timingButtons) {
+    btn.classList.toggle('active', Number(btn.dataset.lead) === Number(state.settings.leadSeconds));
+  }
+
+  for (const item of el.cornerSliders) {
+    const kmh = state.settings.cornerSpeeds[item.sev] ?? DEFAULT_SETTINGS.cornerSpeeds[item.sev];
+    item.input.value = String(kmh);
+    item.valEl.textContent = formatKmhInUnits(kmh, state.settings.units);
+    updateSliderFill(item.input);
+  }
+
+  if (el.appVersionLabel) {
+    el.appVersionLabel.textContent = APP_VERSION;
+  }
+
+  applyOledMode();
+  applyMirrorMode();
+  refreshPreDriveChips();
 }
 
 function populateVoices() {
-  if (!isSpeechSupported()) return;
+  if (!isSpeechSupported()) {
+    refreshPreDriveChips();
+    return;
+  }
   const voices = getAvailableVoices();
   el.voiceSelect.innerHTML = '';
 
@@ -179,6 +418,7 @@ function populateVoices() {
     }
     el.voiceSelect.appendChild(opt);
   }
+  refreshPreDriveChips();
 }
 
 function initDisclaimer() {
@@ -201,28 +441,246 @@ function initDisclaimer() {
   });
 }
 
+function updatePreDriveGpsChip(status, accM = null) {
+  if (!el.checkGpsChip) return;
+  el.checkGpsChip.classList.remove('ok', 'warn', 'bad');
+  if (status === 'good') {
+    el.checkGpsChip.textContent = accM !== null ? `GPS: Good (${Math.round(accM)}m)` : 'GPS: Good';
+    el.checkGpsChip.classList.add('ok');
+  } else if (status === 'weak') {
+    el.checkGpsChip.textContent = accM !== null ? `GPS: Weak (${Math.round(accM)}m)` : 'GPS: Weak';
+    el.checkGpsChip.classList.add('warn');
+  } else {
+    el.checkGpsChip.textContent = 'GPS: None';
+    el.checkGpsChip.classList.add('bad');
+  }
+}
+
+function updateHudGpsChip(status) {
+  if (!el.hudGpsChip) return;
+  el.hudGpsChip.classList.remove('good', 'weak', 'lost', 'none');
+  if (status === 'demo') {
+    el.hudGpsChip.textContent = 'DEMO';
+    return;
+  }
+  if (status === 'good') {
+    el.hudGpsChip.textContent = 'GPS: Good';
+    el.hudGpsChip.classList.add('good');
+  } else if (status === 'weak') {
+    el.hudGpsChip.textContent = 'GPS: Weak';
+    el.hudGpsChip.classList.add('weak');
+  } else if (status === 'lost') {
+    el.hudGpsChip.textContent = 'GPS lost';
+    el.hudGpsChip.classList.add('lost');
+  } else {
+    el.hudGpsChip.textContent = 'GPS: None';
+    el.hudGpsChip.classList.add('none');
+  }
+}
+
+function refreshPreDriveChips() {
+  const hasSpeech = isSpeechSupported() && getAvailableVoices().length > 0;
+  if (el.checkVoiceChip) {
+    el.checkVoiceChip.classList.remove('ok', 'warn', 'bad');
+    el.checkVoiceChip.textContent = hasSpeech ? 'Voice: OK' : 'Voice: Missing';
+    el.checkVoiceChip.classList.add(hasSpeech ? 'ok' : 'warn');
+  }
+  if (el.checkWakelockChip) {
+    const hasWl = 'wakeLock' in navigator;
+    el.checkWakelockChip.classList.remove('ok', 'warn');
+    el.checkWakelockChip.textContent = hasWl ? 'Screen lock: OK' : 'Screen lock: Unsupported';
+    el.checkWakelockChip.classList.add(hasWl ? 'ok' : 'warn');
+  }
+}
+
+function testVoice(phrase = 'Right three, eighty, into left five tightens') {
+  unlockSpeech();
+  if (!isSpeechSupported() || getAvailableVoices().length === 0) {
+    playFallbackBeep(2);
+    showError('No speech voice available. Using WebAudio beep fallback.');
+    return;
+  }
+  window.speechSynthesis.cancel();
+  const utt = new SpeechSynthesisUtterance(phrase);
+  utt.rate = state.settings.speechRate;
+  if (state.settings.voiceURI) {
+    const match = getAvailableVoices().find((v) => v.voiceURI === state.settings.voiceURI);
+    if (match) utt.voice = match;
+  }
+  window.speechSynthesis.speak(utt);
+}
+
+function loadDriveLogs() {
+  try {
+    const raw = localStorage.getItem(STORAGE_DRIVE_LOGS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistCurrentDriveLog() {
+  const log = state.currentDriveLog;
+  state.currentDriveLog = null;
+  if (!log || (log.fixes.length === 0 && log.calls.length === 0)) return;
+  log.endedAt = new Date().toISOString();
+  const logs = loadDriveLogs();
+  logs.unshift(log);
+  try {
+    localStorage.setItem(STORAGE_DRIVE_LOGS_KEY, JSON.stringify(logs.slice(0, 3)));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function exportLatestDriveLog() {
+  const logs = loadDriveLogs();
+  if (logs.length === 0) {
+    showError('No real GPS drive logs saved yet. Complete or run a live stage first.');
+    return;
+  }
+  const latest = logs[0];
+  const blob = new Blob([JSON.stringify(latest, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `rallycall-drive-log-${latest.id}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function registerServiceWorker() {
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {
+  if (!('serviceWorker' in navigator)) return;
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!refreshing) {
+      refreshing = true;
+      window.location.reload();
+    }
+  });
+
+  navigator.serviceWorker
+    .register('./sw.js', { scope: './' })
+    .then((reg) => {
+      if (reg.waiting) {
+        state.waitingSw = reg.waiting;
+        el.swUpdateBanner?.classList.remove('hidden');
+      }
+      reg.addEventListener('updatefound', () => {
+        const sw = reg.installing;
+        if (!sw) return;
+        sw.addEventListener('statechange', () => {
+          if (sw.state === 'installed' && navigator.serviceWorker.controller) {
+            state.waitingSw = sw;
+            el.swUpdateBanner?.classList.remove('hidden');
+          }
+        });
+      });
+    })
+    .catch(() => {
       // Non-fatal in dev environments.
     });
+}
+
+function initVoiceSearch() {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    el.micSearchBtn.classList.add('hidden');
+    return;
   }
+
+  el.micSearchBtn.addEventListener('click', () => {
+    if (state.speechRec) {
+      state.speechRec.abort();
+      state.speechRec = null;
+      el.micSearchBtn.classList.remove('listening');
+      return;
+    }
+
+    const rec = new SpeechRec();
+    rec.lang = 'en-US';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    state.speechRec = rec;
+    el.micSearchBtn.classList.add('listening');
+
+    rec.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript?.trim();
+      if (transcript) {
+        el.destInput.value = transcript;
+        searchDestination(transcript);
+      }
+    };
+    rec.onerror = () => {
+      el.micSearchBtn.classList.remove('listening');
+      state.speechRec = null;
+    };
+    rec.onend = () => {
+      el.micSearchBtn.classList.remove('listening');
+      state.speechRec = null;
+    };
+    rec.start();
+  });
+}
+
+function centerPlanOnGps(zoomLevel = 15) {
+  if (!navigator.geolocation) {
+    updatePreDriveGpsChip('none');
+    showError('Geolocation is not supported by this browser.');
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      hideError();
+      const acc = pos.coords.accuracy;
+      if (typeof acc === 'number' && acc > 1000) {
+        updatePreDriveGpsChip('none', acc);
+        showError('Precise location is off. Turn on Precise Location for your browser in phone settings.');
+      } else {
+        updatePreDriveGpsChip(acc < 20 ? 'good' : acc <= 50 ? 'weak' : 'none', acc);
+      }
+      state.origin = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      state.hasGpsOrigin = true;
+      state.planMap?.setView([state.origin.lat, state.origin.lng], zoomLevel, { animate: true });
+      state.driveMap?.setView([state.origin.lat, state.origin.lng], 16.5, { animate: false });
+    },
+    (err) => {
+      updatePreDriveGpsChip('none');
+      const msg =
+        err.code === 1
+          ? 'GPS access is blocked. Allow location access or tap Try Demo.'
+          : 'Could not acquire GPS position.';
+      showError(msg);
+    },
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+  );
+}
+
+function showMapFallbackError(message) {
+  el.mapSpinner?.classList.add('hidden');
+  if (el.mapPlaceholderText) {
+    el.mapPlaceholderText.textContent = message;
+  }
+  el.mapPlaceholder?.classList.remove('hidden');
+  showError(message);
 }
 
 function initMapsAndSearch() {
   if (typeof window.L === 'undefined') {
-    const msg = 'Failed to load Leaflet map library. Check your network connection.';
-    showError(msg);
-    el.mapPlaceholder.textContent = msg;
+    showMapFallbackError('Failed to load Leaflet map library. Check your network connection.');
     return;
   }
 
+  el.mapSpinner?.classList.add('hidden');
   el.mapPlaceholder.classList.add('hidden');
 
   state.planMap = L.map('plan-map', {
     center: [state.origin.lat, state.origin.lng],
     zoom: 13,
-    zoomControl: true,
+    zoomControl: false,
     attributionControl: true,
   });
   L.tileLayer(OSM_TILE_URL, {
@@ -230,33 +688,92 @@ function initMapsAndSearch() {
     attribution: OSM_ATTRIBUTION,
   }).addTo(state.planMap);
 
+  state.planMap.on('click', (e) => {
+    addWaypoint({ lat: e.latlng.lat, lng: e.latlng.lng });
+  });
+
   state.driveMap = L.map('drive-map', {
     center: [state.origin.lat, state.origin.lng],
-    zoom: 16,
+    zoom: 16.5,
+    zoomSnap: 0.25,
+    zoomDelta: 0.5,
     zoomControl: false,
-    attributionControl: true,
+    attributionControl: false,
+    interactive: false,
   });
   L.tileLayer(OSM_TILE_URL, {
     maxZoom: 19,
-    attribution: OSM_ATTRIBUTION,
   }).addTo(state.driveMap);
 
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        const acc = pos.coords.accuracy;
+        if (typeof acc === 'number' && acc > 1000) {
+          updatePreDriveGpsChip('none', acc);
+        } else {
+          updatePreDriveGpsChip(acc < 20 ? 'good' : acc <= 50 ? 'weak' : 'none', acc);
+        }
         state.origin = { lat: pos.coords.latitude, lng: pos.coords.longitude };
         state.hasGpsOrigin = true;
         state.planMap.setView([state.origin.lat, state.origin.lng], 13);
-        state.driveMap.setView([state.origin.lat, state.origin.lng], 16);
+        state.driveMap.setView([state.origin.lat, state.origin.lng], 16.5);
       },
-      (err) => {
-        if (err.code === 1 && !state.settings.demoMode) {
-          showError('GPS access is blocked. Allow location access for live driving, or turn on Demo Mode in Settings.');
-        }
+      () => {
+        updatePreDriveGpsChip('none');
       },
-      { enableHighAccuracy: true, timeout: 6000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
     );
+  } else {
+    updatePreDriveGpsChip('none');
   }
+}
+
+function renderWaypointMarkers() {
+  for (const m of state.waypointMarkers) m.remove();
+  state.waypointMarkers = [];
+
+  if (state.planMap) {
+    state.waypoints.forEach((wp, idx) => {
+      const icon = L.divIcon({
+        className: 'wp-marker-icon',
+        html: `<div class="wp-badge">${idx + 1}</div>`,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+      });
+      const marker = L.marker([wp.lat, wp.lng], { icon }).addTo(state.planMap);
+      state.waypointMarkers.push(marker);
+    });
+  }
+
+  const count = state.waypoints.length;
+  el.wpCountPill.textContent = `${count} Waypoint${count === 1 ? '' : 's'}`;
+  el.undoWpBtn.disabled = count === 0;
+  el.calcRouteBtn.disabled = count < 2;
+}
+
+function addWaypoint(pt) {
+  hideError();
+  state.waypoints.push({ lat: pt.lat, lng: pt.lng, name: pt.name || '' });
+  invalidateCalculatedRoute();
+  renderWaypointMarkers();
+}
+
+function undoWaypoint() {
+  if (state.waypoints.length === 0) return;
+  state.waypoints.pop();
+  invalidateCalculatedRoute();
+  renderWaypointMarkers();
+}
+
+function invalidateCalculatedRoute() {
+  state.analysis = null;
+  state.paceNotes = [];
+  clearRouteOverlays();
+  el.startBtn.disabled = true;
+  el.summaryDist.textContent = '—';
+  el.summaryCorners.textContent = '—';
+  el.debugWrap.classList.add('hidden');
 }
 
 function formatPhotonSubtitle(props) {
@@ -303,19 +820,21 @@ function renderSearchResults(features) {
     li.addEventListener('click', () => {
       el.destInput.value = sub ? `${name}, ${sub}` : name;
       hideSearchResults();
+      state.routeLabel = name;
 
-      state.destination = {
-        lat: coords[1],
-        lng: coords[0],
-        name,
-      };
-
-      if (!state.hasGpsOrigin && state.planMap) {
-        const center = state.planMap.getCenter();
-        state.origin = { lat: center.lat, lng: center.lng };
+      if (state.waypoints.length === 0) {
+        const startPt = state.hasGpsOrigin
+          ? { ...state.origin }
+          : state.planMap
+            ? { lat: state.planMap.getCenter().lat, lng: state.planMap.getCenter().lng }
+            : { ...state.origin };
+        state.waypoints = [startPt, { lat: coords[1], lng: coords[0], name }];
+      } else {
+        state.waypoints.push({ lat: coords[1], lng: coords[0], name });
       }
 
-      planRoute(state.origin, state.destination);
+      renderWaypointMarkers();
+      planWaypointsRoute(state.waypoints);
     });
 
     el.searchResults.appendChild(li);
@@ -346,8 +865,9 @@ async function searchDestination(query) {
   }
 }
 
-async function fetchRoutePoints(origin, destination) {
-  const url = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=polyline`;
+async function fetchOsrmWaypoints(waypoints) {
+  const coordsStr = waypoints.map((w) => `${w.lng},${w.lat}`).join(';');
+  const url = `https://router.project-osrm.org/route/v1/driving/${coordsStr}?overview=full&geometries=polyline`;
   const resp = await fetch(url);
   if (!resp.ok) {
     throw new Error(`Routing failed (HTTP ${resp.status}).`);
@@ -355,7 +875,7 @@ async function fetchRoutePoints(origin, destination) {
   const data = await resp.json();
   const geometry = data.routes?.[0]?.geometry;
   if (data.code !== 'Ok' || !geometry) {
-    throw new Error(data.message || 'No drivable route found between these points.');
+    throw new Error(data.message || 'No drivable route found between these waypoints.');
   }
   const rawPoints = decodePolyline(geometry);
   if (rawPoints.length < 2) {
@@ -364,20 +884,26 @@ async function fetchRoutePoints(origin, destination) {
   return { rawPoints, steps: [] };
 }
 
-async function planRoute(origin, destination) {
+async function planWaypointsRoute(waypoints) {
+  if (!waypoints || waypoints.length < 2) return false;
   hideError();
   el.startBtn.disabled = true;
+  el.calcRouteBtn.disabled = true;
 
   try {
-    const { rawPoints, steps } = await fetchRoutePoints(origin, destination);
+    const { rawPoints, steps } = await fetchOsrmWaypoints(waypoints);
     const analysis = analyzeRoute(rawPoints, { steps });
     state.analysis = analysis;
     rebuildPaceNotes();
     renderRouteOnMaps(analysis);
     renderSummaryAndDebug();
     el.startBtn.disabled = false;
+    el.calcRouteBtn.disabled = false;
+    return true;
   } catch (err) {
     showError(err.message || 'Could not calculate route.');
+    el.calcRouteBtn.disabled = state.waypoints.length < 2;
+    return false;
   }
 }
 
@@ -392,20 +918,25 @@ function rebuildPaceNotes() {
       leadSeconds: state.settings.leadSeconds,
       speechRate: state.settings.speechRate,
       voiceURI: state.settings.voiceURI,
+      voiceEnabled: state.settings.voiceEnabled !== false,
       callStyle: state.settings.callStyle,
     });
   }
 }
 
 function clearRouteOverlays() {
-  if (state.planPolyline) {
-    state.planPolyline.remove();
-    state.planPolyline = null;
+  for (const line of [
+    state.planOutlinePolyline,
+    state.planPolyline,
+    state.driveOutlinePolyline,
+    state.drivePolyline,
+  ]) {
+    if (line) line.remove();
   }
-  if (state.drivePolyline) {
-    state.drivePolyline.remove();
-    state.drivePolyline = null;
-  }
+  state.planOutlinePolyline = null;
+  state.planPolyline = null;
+  state.driveOutlinePolyline = null;
+  state.drivePolyline = null;
   for (const m of state.cornerMarkers) m.remove();
   state.cornerMarkers = [];
 }
@@ -416,27 +947,42 @@ function renderRouteOnMaps(analysis) {
 
   const latLngs = analysis.points.map((p) => [p.lat, p.lng]);
 
-  state.planPolyline = L.polyline(latLngs, {
-    color: '#ff6b00',
-    opacity: 0.95,
-    weight: 5,
+  state.planOutlinePolyline = L.polyline(latLngs, {
+    color: '#000000',
+    opacity: 0.78,
+    weight: 9,
   }).addTo(state.planMap);
 
+  state.planPolyline = L.polyline(latLngs, {
+    color: '#ff6a00',
+    opacity: 1,
+    weight: 6,
+  }).addTo(state.planMap);
+
+  state.driveOutlinePolyline = L.polyline(latLngs, {
+    color: '#000000',
+    opacity: 0.82,
+    weight: 9,
+  }).addTo(state.driveMap);
+
   state.drivePolyline = L.polyline(latLngs, {
-    color: '#ff6b00',
-    opacity: 0.95,
+    color: '#ff6a00',
+    opacity: 1,
     weight: 6,
   }).addTo(state.driveMap);
 
-  state.planMap.fitBounds(state.planPolyline.getBounds(), { padding: [32, 32] });
+  state.planMap.fitBounds(state.planPolyline.getBounds(), {
+    paddingTopLeft: [24, 84],
+    paddingBottomRight: [24, 270],
+  });
 
   for (const corner of analysis.corners) {
     const fmt = formatCornerCall(corner, state.settings.callStyle);
     const marker = L.circleMarker([corner.apexPoint.lat, corner.apexPoint.lng], {
-      radius: corner.severity === 'hairpin' ? 7 : 5,
-      fillColor: corner.severity === 'hairpin' ? '#e53935' : '#ff9e44',
+      radius: corner.severity === 'hairpin' ? 6 : 4.5,
+      fillColor: corner.severity === 'hairpin' ? '#ef4444' : '#e85d04',
       fillOpacity: 0.95,
-      color: '#0b0d10',
+      color: '#000000',
       weight: 1.5,
     })
       .bindTooltip(`${fmt.spokenText} (R=${corner.minRadius}m)`)
@@ -449,10 +995,9 @@ function renderSummaryAndDebug() {
   if (!state.analysis) return;
   const { corners, totalDistanceM } = state.analysis;
 
-  el.routeSummary.classList.remove('hidden');
   el.summaryDist.textContent = formatDistance(totalDistanceM, state.settings.units);
   el.summaryCorners.textContent = String(corners.length);
-  el.summaryNotes.textContent = String(state.paceNotes.length);
+  el.debugWrap.classList.remove('hidden');
 
   el.debugList.innerHTML = '';
   if (corners.length === 0) {
@@ -468,7 +1013,7 @@ function renderSummaryAndDebug() {
     const leftSpan = document.createElement('span');
     leftSpan.textContent = `${formatDistance(corner.entryDist, state.settings.units)} · ${fmt.spokenText}`;
     const rightSpan = document.createElement('span');
-    rightSpan.style.color = '#98a2b3';
+    rightSpan.style.color = '#8e96a4';
     rightSpan.textContent = `R=${corner.minRadius}m · ${corner.totalAngle}° · ${corner.length}m`;
     li.append(leftSpan, rightSpan);
     el.debugList.appendChild(li);
@@ -476,11 +1021,14 @@ function renderSummaryAndDebug() {
 }
 
 async function requestWakeLock() {
-  if (!('wakeLock' in navigator)) return;
+  if (!('wakeLock' in navigator)) {
+    showError('Keep the screen on and RallyCall open. GPS stops in the background.');
+    return;
+  }
   try {
     state.wakeLock = await navigator.wakeLock.request('screen');
   } catch {
-    // Non-fatal if battery saver blocks wake lock.
+    showError('Keep the screen on and RallyCall open. GPS stops in the background.');
   }
 }
 
@@ -495,80 +1043,273 @@ async function releaseWakeLock() {
   }
 }
 
-function startDrive() {
+function speakWord(text) {
+  if (state.settings.voiceEnabled === false || !isSpeechSupported()) return;
+  const utt = new SpeechSynthesisUtterance(text);
+  utt.rate = state.settings.speechRate;
+  if (state.settings.voiceURI) {
+    const match = getAvailableVoices().find((v) => v.voiceURI === state.settings.voiceURI);
+    if (match) utt.voice = match;
+  }
+  window.speechSynthesis.speak(utt);
+}
+
+function clearCountdownTimers() {
+  for (const id of state.countdownTimers) clearTimeout(id);
+  state.countdownTimers = [];
+}
+
+function clearGpsWait() {
+  if (state.gpsWaitWatchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(state.gpsWaitWatchId);
+    state.gpsWaitWatchId = null;
+  }
+  if (state.gpsWaitTimeoutId !== null) {
+    clearTimeout(state.gpsWaitTimeoutId);
+    state.gpsWaitTimeoutId = null;
+  }
+}
+
+function waitForAccurateGpsThenCountdown() {
+  if (!state.analysis) return;
+  clearCountdownTimers();
+  clearGpsWait();
+  unlockSpeech();
+
+  if (state.settings.demoMode || !navigator.geolocation) {
+    runCountdownThenStart();
+    return;
+  }
+
+  applyMirrorMode();
+  el.countdownNum.classList.add('waiting-gps');
+  el.countdownNum.textContent = 'Waiting for GPS...';
+  el.countdownSub.textContent = 'Seeking accuracy under 30 m (max 20 s)';
+  el.countdownSub.classList.remove('hidden');
+  el.countdownOverlay.classList.remove('hidden');
+
+  let done = false;
+  const finishWait = (warningMsg = '') => {
+    if (done) return;
+    done = true;
+    clearGpsWait();
+    el.countdownNum.classList.remove('waiting-gps');
+    el.countdownSub.classList.add('hidden');
+    if (warningMsg) showError(warningMsg);
+    runCountdownThenStart();
+  };
+
+  state.gpsWaitTimeoutId = setTimeout(() => {
+    finishWait('Starting with weak GPS signal...');
+  }, 20000);
+
+  state.gpsWaitWatchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      const acc = pos.coords.accuracy;
+      if (typeof acc === 'number' && acc > 1000) {
+        updatePreDriveGpsChip('none', acc);
+        showError('Precise location is off. Turn on Precise Location for your browser in phone settings.');
+        el.countdownSub.textContent = `Accuracy ${Math.round(acc)} m — turn on Precise Location`;
+        return;
+      }
+      updatePreDriveGpsChip(acc < 20 ? 'good' : acc <= 50 ? 'weak' : 'none', acc);
+      if (typeof acc === 'number') {
+        el.countdownSub.textContent = `GPS accuracy: ${Math.round(acc)} m`;
+      }
+      if (typeof acc !== 'number' || acc < 30) {
+        finishWait();
+      }
+    },
+    () => {
+      // Wait for timeout or allow user to cancel.
+    },
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+  );
+}
+
+function runCountdownThenStart() {
+  if (!state.analysis) return;
+  clearCountdownTimers();
+  clearGpsWait();
+  if (isSpeechSupported()) {
+    window.speechSynthesis.cancel();
+  }
+
+  applyMirrorMode();
+  el.countdownNum.classList.remove('waiting-gps');
+  el.countdownSub.classList.add('hidden');
+  el.countdownOverlay.classList.remove('hidden');
+
+  const beats = [
+    { label: '3', spoken: 'three', delay: 0 },
+    { label: '2', spoken: 'two', delay: 900 },
+    { label: '1', spoken: 'one', delay: 1800 },
+    { label: 'GO', spoken: 'go', delay: 2700 },
+  ];
+
+  for (const beat of beats) {
+    const tid = setTimeout(() => {
+      el.countdownNum.textContent = beat.label;
+      speakWord(beat.spoken);
+    }, beat.delay);
+    state.countdownTimers.push(tid);
+  }
+
+  const launchTid = setTimeout(() => {
+    el.countdownOverlay.classList.add('hidden');
+    enterTrackHud();
+  }, 3350);
+  state.countdownTimers.push(launchTid);
+}
+
+function cancelCountdown() {
+  clearCountdownTimers();
+  clearGpsWait();
+  if (isSpeechSupported()) {
+    window.speechSynthesis.cancel();
+  }
+  el.countdownNum.classList.remove('waiting-gps');
+  el.countdownSub.classList.add('hidden');
+  el.countdownOverlay.classList.add('hidden');
+}
+
+function setMapRotation(deg) {
+  el.driveMapRotator.style.transform = `translate(-50%, -50%) rotate(${-deg}deg)`;
+}
+
+function resetRunStats() {
+  state.runStats = {
+    topSpeedMps: 0,
+    minSpeedMps: Infinity,
+    avgSpeedMps: 0,
+    movingTimeMs: 0,
+    lastSampleMs: null,
+    lastDistM: 0,
+    lastTraceDistM: -100,
+    trace: [],
+  };
+}
+
+function enterTrackHud() {
   if (!state.analysis) return;
   hideError();
 
-  if (!isSpeechSupported()) {
+  if (state.settings.voiceEnabled !== false && !isSpeechSupported()) {
     showError('Speech synthesis is not supported in this browser. Pace notes will show on screen only.');
   }
 
   state.isDriving = true;
+  state.hasFinished = false;
+  state.driveStartMs = Date.now();
+  state.prevCarPos = null;
+  state.lastCallKey = null;
+  state.lastDriveZoom = 16.5;
+  state.lastZoomAtMs = 0;
+  resetRunStats();
+
+  const pts = state.analysis.points;
+  state.currentHeadingDeg = pts.length >= 2 ? bearingDeg(pts[0], pts[Math.min(2, pts.length - 1)]) : 0;
+  setMapRotation(state.currentHeadingDeg);
+
+  el.elapsedTime.textContent = '00:00';
+  const initDist = formatDistanceParts(0, state.settings.units);
+  el.distanceDriven.textContent = initDist.value;
+  el.distanceUnit.textContent = initDist.unit;
+  el.routeRailFill.style.height = '0%';
+  el.routeRailDot.style.bottom = '0%';
+
   el.planScreen.classList.remove('active');
+  el.timesScreen.classList.remove('active');
+  el.settingsScreen.classList.remove('active');
+  el.bottomNav.classList.add('hidden');
   el.driveScreen.classList.add('active');
-  el.reroutePill.classList.add('hidden');
-  el.driveModePill.textContent = state.settings.demoMode ? 'DEMO MODE' : 'LIVE GPS';
-  el.driveModePill.classList.toggle('pill-demo', state.settings.demoMode);
-  el.demoControls.classList.toggle('hidden', !state.settings.demoMode);
+  applyMirrorMode();
+  el.demoSpeedBtns.classList.toggle('hidden', !state.settings.demoMode);
+  setDemoMultiplier(1);
 
   if (state.driveMap) {
-    const startPt = state.analysis.points[0];
+    const startPt = pts[0];
     requestAnimationFrame(() => {
       state.driveMap.invalidateSize();
-      state.driveMap.setView([startPt.lat, startPt.lng], 16);
+      state.driveMap.setView([startPt.lat, startPt.lng], state.lastDriveZoom, { animate: false });
     });
-    if (!state.carMarker) {
-      state.carMarker = L.circleMarker([startPt.lat, startPt.lng], {
-        radius: 9,
-        fillColor: '#22c55e',
-        fillOpacity: 1,
-        color: '#ffffff',
-        weight: 2.5,
-      }).addTo(state.driveMap);
-    } else {
-      state.carMarker.addTo(state.driveMap);
-      state.carMarker.setLatLng([startPt.lat, startPt.lng]);
-    }
   }
 
   requestWakeLock();
 
+  if (state.elapsedTimerId) clearInterval(state.elapsedTimerId);
+  state.elapsedTimerId = setInterval(() => {
+    if (state.isDriving && !state.hasFinished) {
+      el.elapsedTime.textContent = formatElapsed(Date.now() - state.driveStartMs);
+    }
+  }, 1000);
+
+  updateHudGpsChip(state.settings.demoMode ? 'demo' : 'none');
+
+  if (!state.settings.demoMode) {
+    state.currentDriveLog = {
+      id: state.driveStartMs,
+      startedAt: new Date(state.driveStartMs).toISOString(),
+      routeLabel: state.routeLabel || el.destInput.value.trim() || 'Live Stage',
+      fixes: [],
+      calls: [],
+    };
+  } else {
+    state.currentDriveLog = null;
+  }
+
   state.caller = new PaceCaller({
-    points: state.analysis.points,
+    points: pts,
     paceNotes: state.paceNotes,
     leadSeconds: state.settings.leadSeconds,
     speechRate: state.settings.speechRate,
     voiceURI: state.settings.voiceURI,
+    voiceEnabled: state.settings.voiceEnabled !== false,
     callStyle: state.settings.callStyle,
     isDemo: state.settings.demoMode,
     onUpdate: handleCallerUpdate,
-    onSpeak: (text) => {
-      el.spokenCaption.textContent = text;
+    onSpeak: (text, note, distAtSpeak) => {
+      if (state.currentDriveLog && !state.settings.demoMode) {
+        state.currentDriveLog.calls.push({
+          t: Date.now(),
+          id: note?.id || '',
+          text,
+          distToCornerM: distAtSpeak ?? 0,
+        });
+      }
+    },
+    onGpsStatus: (status, accM) => {
+      updateHudGpsChip(status);
+      if (status !== 'lost') {
+        updatePreDriveGpsChip(status, accM);
+      }
     },
     onRerouteNeeded: handleReroute,
     onGpsError: (msg) => showError(msg),
-    onFinish: () => {
-      el.nextCallText.textContent = 'FINISH';
-      el.nextCallText.className = 'next-call-text';
-      el.cautionBadge.classList.add('hidden');
-      el.callHero.classList.remove('caution-active');
-    },
+    onFinish: handleRouteCompleted,
   });
 
   state.caller.start();
 
   if (state.settings.demoMode) {
     state.demoDriver = new DemoDriver(
-      state.analysis.points,
+      pts,
       state.caller,
-      state.settings.demoSpeedKmh
+      state.settings.demoSpeedKmh * state.demoMultiplier
     );
     state.demoDriver.start();
   }
 }
 
-function stopDrive() {
+function stopDrive(targetTab = 'plan') {
   state.isDriving = false;
+  clearCountdownTimers();
+  clearGpsWait();
+  persistCurrentDriveLog();
+  if (state.elapsedTimerId) {
+    clearInterval(state.elapsedTimerId);
+    state.elapsedTimerId = null;
+  }
   if (state.demoDriver) {
     state.demoDriver.stop();
     state.demoDriver = null;
@@ -579,45 +1320,709 @@ function stopDrive() {
   }
   releaseWakeLock();
 
+  el.finishModal.classList.add('hidden');
   el.driveScreen.classList.remove('active');
-  el.planScreen.classList.add('active');
-  if (state.planMap) {
-    requestAnimationFrame(() => state.planMap.invalidateSize());
+  el.bottomNav.classList.remove('hidden');
+  switchTab(targetTab);
+}
+
+function handleRouteCompleted() {
+  if (state.hasFinished) return;
+  state.hasFinished = true;
+  state.finishTimeMs = Date.now() - state.driveStartMs;
+  persistCurrentDriveLog();
+
+  if (state.elapsedTimerId) {
+    clearInterval(state.elapsedTimerId);
+    state.elapsedTimerId = null;
+  }
+  if (state.demoDriver) {
+    state.demoDriver.stop();
+    state.demoDriver = null;
+  }
+  if (state.caller && state.caller.watchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(state.caller.watchId);
+    state.caller.watchId = null;
+  }
+
+  const totalDistanceM = state.analysis?.totalDistanceM || state.runStats.lastDistM || 0;
+  let avgSpeedMps = 0;
+  if (state.settings.demoMode) {
+    // Demo runs ignore x4/x16 multiplier and record base speed.
+    const baseMps = state.settings.demoSpeedKmh / 3.6;
+    avgSpeedMps = baseMps;
+    state.runStats.topSpeedMps = baseMps;
+    state.runStats.minSpeedMps = baseMps;
+  } else {
+    const movingSec =
+      state.runStats.movingTimeMs > 0
+        ? state.runStats.movingTimeMs / 1000
+        : state.finishTimeMs / 1000;
+    avgSpeedMps = movingSec > 0 ? totalDistanceM / movingSec : 0;
+  }
+
+  const minSpeedMps = Number.isFinite(state.runStats.minSpeedMps)
+    ? state.runStats.minSpeedMps
+    : 0;
+  state.runStats.avgSpeedMps = avgSpeedMps;
+  state.runStats.minSpeedMps = minSpeedMps;
+
+  renderMainCornerCard({ type: 'finish' }, 0);
+  renderAfterCallCard(null, 0);
+  el.routeRailFill.style.height = '100%';
+  el.routeRailDot.style.bottom = '100%';
+
+  el.finishTimeDisplay.textContent = formatTimeCentis(state.finishTimeMs);
+  el.finishTopSpeed.textContent = formatSpeedText(state.runStats.topSpeedMps, state.settings.units);
+  el.finishMinSpeed.textContent =
+    minSpeedMps > 0 ? formatSpeedText(minSpeedMps, state.settings.units) : '—';
+  el.finishAvgSpeed.textContent = formatSpeedText(avgSpeedMps, state.settings.units);
+  el.finishDistance.textContent = formatDistance(totalDistanceM, state.settings.units);
+
+  const defaultName =
+    state.routeLabel ||
+    el.destInput.value.trim() ||
+    `Stage ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  el.finishRouteName.value = defaultName;
+  el.finishModal.classList.remove('hidden');
+}
+
+function downsampleTrace(rawTrace, fallbackPoints) {
+  const src = rawTrace && rawTrace.length >= 2 ? rawTrace : fallbackPoints || [];
+  if (src.length < 2) return [];
+  const maxPts = 56;
+  const step = Math.max(1, Math.floor(src.length / maxPts));
+  const out = [];
+  for (let i = 0; i < src.length; i += step) {
+    const p = src[i];
+    out.push([
+      Number(p.lat.toFixed(5)),
+      Number(p.lng.toFixed(5)),
+      Number((p.speedMps ?? 16).toFixed(2)),
+    ]);
+  }
+  const last = src[src.length - 1];
+  const tail = out[out.length - 1];
+  if (!tail || tail[0] !== Number(last.lat.toFixed(5)) || tail[1] !== Number(last.lng.toFixed(5))) {
+    out.push([
+      Number(last.lat.toFixed(5)),
+      Number(last.lng.toFixed(5)),
+      Number((last.speedMps ?? 16).toFixed(2)),
+    ]);
+  }
+  return out;
+}
+
+function saveCompletedRoute() {
+  const name = el.finishRouteName.value.trim() || 'Untitled Stage';
+  const waypointsCopy = state.waypoints.map((w) => ({
+    lat: w.lat,
+    lng: w.lng,
+    name: w.name || '',
+  }));
+
+  const fallbackPts = (state.analysis?.points || []).map((p) => ({
+    lat: p.lat,
+    lng: p.lng,
+    speedMps: state.runStats.avgSpeedMps,
+  }));
+
+  const entry = {
+    id: `run-${Date.now()}`,
+    name,
+    routeKey: computeRouteKey(waypointsCopy, name),
+    isDemo: Boolean(state.settings.demoMode),
+    timeMs: state.finishTimeMs,
+    timeFormatted: formatTimeCentis(state.finishTimeMs),
+    distanceM: Math.round(state.analysis?.totalDistanceM || 0),
+    cornersCount: state.analysis?.corners?.length || 0,
+    topSpeedMps: state.runStats.topSpeedMps,
+    minSpeedMps: Number.isFinite(state.runStats.minSpeedMps) ? state.runStats.minSpeedMps : 0,
+    avgSpeedMps: state.runStats.avgSpeedMps,
+    trace: downsampleTrace(state.runStats.trace, fallbackPts),
+    waypoints: waypointsCopy,
+    createdAt: new Date().toISOString(),
+  };
+
+  state.savedRoutes.unshift(entry);
+  persistSavedRoutes();
+  state.expandedTimeId = entry.id;
+  stopDrive('times');
+}
+
+function speedToTraceColor(t) {
+  // 0.0 = cyan (#38bdf8), 0.5 = amber (#f59e0b), 1.0 = red (#ef4444)
+  const clamped = Math.max(0, Math.min(1, t));
+  if (clamped < 0.5) {
+    const k = clamped * 2;
+    const r = Math.round(56 + (245 - 56) * k);
+    const g = Math.round(189 + (158 - 189) * k);
+    const b = Math.round(248 + (11 - 248) * k);
+    return `rgb(${r},${g},${b})`;
+  }
+  const k = (clamped - 0.5) * 2;
+  const r = Math.round(245 + (239 - 245) * k);
+  const g = Math.round(158 + (68 - 158) * k);
+  const b = Math.round(11 + (68 - 11) * k);
+  return `rgb(${r},${g},${b})`;
+}
+
+function buildSpeedTraceSvg(item) {
+  const pts =
+    Array.isArray(item.trace) && item.trace.length >= 2
+      ? item.trace.map((t) => ({ lat: t[0], lng: t[1], speedMps: t[2] || 0 }))
+      : (item.waypoints || []).map((w) => ({ lat: w.lat, lng: w.lng, speedMps: item.avgSpeedMps || 16 }));
+
+  if (pts.length < 2) {
+    return '<svg viewBox="0 0 120 96"></svg>';
+  }
+
+  const midLat = pts.reduce((s, p) => s + p.lat, 0) / pts.length;
+  const cosLat = Math.cos((midLat * Math.PI) / 180) || 1;
+  const proj = pts.map((p) => ({
+    x: p.lng * cosLat,
+    y: -p.lat,
+    speedMps: p.speedMps,
+  }));
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let minSpd = Infinity;
+  let maxSpd = -Infinity;
+
+  for (const p of proj) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+    if (p.speedMps < minSpd) minSpd = p.speedMps;
+    if (p.speedMps > maxSpd) maxSpd = p.speedMps;
+  }
+
+  const W = 120;
+  const H = 96;
+  const pad = 14;
+  const spanX = Math.max(1e-6, maxX - minX);
+  const spanY = Math.max(1e-6, maxY - minY);
+  const scale = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY);
+  const offX = (W - spanX * scale) / 2;
+  const offY = (H - spanY * scale) / 2;
+
+  const mapped = proj.map((p) => ({
+    x: offX + (p.x - minX) * scale,
+    y: offY + (p.y - minY) * scale,
+    speedMps: p.speedMps,
+  }));
+
+  const hasRange = maxSpd - minSpd >= 4;
+  let segs = '';
+  for (let i = 0; i < mapped.length - 1; i++) {
+    const a = mapped[i];
+    const b = mapped[i + 1];
+    const avgSpd = (a.speedMps + b.speedMps) / 2;
+    const t = hasRange
+      ? (avgSpd - minSpd) / (maxSpd - minSpd)
+      : i / Math.max(1, mapped.length - 2);
+    const col = speedToTraceColor(t);
+    segs += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${col}" stroke-width="3" stroke-linecap="round"/>`;
+  }
+
+  const start = mapped[0];
+  const end = mapped[mapped.length - 1];
+  const fx = Math.min(W - 14, Math.max(8, end.x));
+  const fy = Math.min(H - 6, Math.max(16, end.y));
+
+  return `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
+    <g opacity="0.16" stroke="#ffffff" stroke-width="0.6">
+      <line x1="0" y1="24" x2="${W}" y2="24"/><line x1="0" y1="48" x2="${W}" y2="48"/><line x1="0" y1="72" x2="${W}" y2="72"/>
+      <line x1="30" y1="0" x2="30" y2="${H}"/><line x1="60" y1="0" x2="60" y2="${H}"/><line x1="90" y1="0" x2="90" y2="${H}"/>
+    </g>
+    ${segs}
+    <circle cx="${start.x.toFixed(1)}" cy="${start.y.toFixed(1)}" r="3.5" fill="#38bdf8" stroke="#ffffff" stroke-width="1"/>
+    <g transform="translate(${fx.toFixed(1)}, ${fy.toFixed(1)})">
+      <line x1="0" y1="0" x2="0" y2="-13" stroke="#e5e7eb" stroke-width="1.3"/>
+      <rect x="0" y="-13" width="11" height="7.5" fill="#ffffff" stroke="#111827" stroke-width="0.5"/>
+      <rect x="0" y="-13" width="3.6" height="3.7" fill="#111827"/>
+      <rect x="7.2" y="-13" width="3.8" height="3.7" fill="#111827"/>
+      <rect x="3.6" y="-9.3" width="3.6" height="3.8" fill="#111827"/>
+    </g>
+  </svg>`;
+}
+
+function renderTimesList() {
+  const list = state.savedRoutes;
+  el.timesCountText.textContent = `${list.length} Run${list.length === 1 ? '' : 's'}`;
+  el.timesEmpty.classList.toggle('hidden', list.length > 0);
+  el.timesList.innerHTML = '';
+
+  // Only real (non-Demo) runs compete for BEST per routeKey.
+  const bestByRoute = new Map();
+  for (const item of list) {
+    if (item.isDemo) continue;
+    const key = item.routeKey || computeRouteKey(item.waypoints, item.name);
+    const existing = bestByRoute.get(key);
+    if (!existing || item.timeMs < existing.timeMs) {
+      bestByRoute.set(key, { id: item.id, timeMs: item.timeMs });
+    }
+  }
+
+  for (const item of list) {
+    const key = item.routeKey || computeRouteKey(item.waypoints, item.name);
+    const best = item.isDemo ? null : bestByRoute.get(key);
+    const isBest = Boolean(best && best.id === item.id);
+    const deltaMs = best ? item.timeMs - best.timeMs : 0;
+
+    const li = document.createElement('li');
+    li.className = 'run-card smoked-glass';
+
+    const head = document.createElement('div');
+    head.className = 'run-card-head';
+
+    const left = document.createElement('div');
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'run-card-title-wrap';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'run-card-name';
+    nameEl.textContent = item.name;
+    titleWrap.appendChild(nameEl);
+
+    if (item.isDemo) {
+      const demoTag = document.createElement('span');
+      demoTag.className = 'tag-demo';
+      demoTag.textContent = 'DEMO';
+      titleWrap.appendChild(demoTag);
+    }
+
+    if (isBest) {
+      const bestTag = document.createElement('span');
+      bestTag.className = 'tag-best';
+      bestTag.textContent = 'BEST';
+      titleWrap.appendChild(bestTag);
+    }
+
+    left.appendChild(titleWrap);
+
+    const isExpanded = state.expandedTimeId === item.id;
+    const topSpd = formatSpeed(item.topSpeedMps || 0, state.settings.units);
+    const minSpd = formatSpeed(item.minSpeedMps || 0, state.settings.units);
+    const avgSpd = formatSpeed(item.avgSpeedMps || 0, state.settings.units);
+    const distParts = formatDistanceParts(item.distanceM || 0, state.settings.units);
+
+    if (!isExpanded) {
+      const sumEl = document.createElement('div');
+      sumEl.className = 'run-card-summary';
+      sumEl.textContent = `Top ${topSpd.value} · Min ${minSpd.value} · Avg ${avgSpd.value} ${avgSpd.unit} · ${distParts.value} ${distParts.unit} · ${item.cornersCount || 0} corners`;
+      left.appendChild(sumEl);
+    }
+
+    const timeCol = document.createElement('div');
+    timeCol.className = 'run-card-time-col';
+    const clockEl = document.createElement('div');
+    clockEl.className = 'run-card-clock';
+    clockEl.textContent = item.timeFormatted;
+    timeCol.appendChild(clockEl);
+
+    if (!item.isDemo && !isBest && deltaMs > 0) {
+      const deltaEl = document.createElement('div');
+      deltaEl.className = 'run-card-delta';
+      deltaEl.textContent = formatDeltaTenths(deltaMs);
+      timeCol.appendChild(deltaEl);
+    }
+
+    head.append(left, timeCol);
+    li.appendChild(head);
+
+    if (isExpanded) {
+      const body = document.createElement('div');
+      body.className = 'run-card-body';
+
+      const grid = document.createElement('div');
+      grid.className = 'run-telemetry-grid';
+      const cells = [
+        { label: 'TOP', val: topSpd.value, unit: topSpd.unit },
+        { label: 'AVG', val: avgSpd.value, unit: avgSpd.unit },
+        { label: 'DIST', val: distParts.value, unit: distParts.unit },
+        { label: 'CORNERS', val: String(item.cornersCount || 0), unit: '' },
+      ];
+      for (const c of cells) {
+        const cell = document.createElement('div');
+        cell.className = 'run-stat-cell';
+        cell.innerHTML = `<span class="stat-label">${c.label}</span><div class="run-stat-val">${c.val}<span class="run-stat-unit">${c.unit}</span></div>`;
+        grid.appendChild(cell);
+      }
+
+      const traceBox = document.createElement('div');
+      traceBox.className = 'run-trace-box';
+      traceBox.innerHTML = buildSpeedTraceSvg(item);
+
+      body.append(grid, traceBox);
+      li.appendChild(body);
+
+      const actions = document.createElement('div');
+      actions.className = 'run-card-actions';
+
+      const repeatBtn = document.createElement('button');
+      repeatBtn.type = 'button';
+      repeatBtn.className = 'btn btn-primary btn-repeat-matte';
+      repeatBtn.textContent = 'Repeat';
+      repeatBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        repeatSavedRoute(item);
+      });
+
+      const deleteBtn = document.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'btn-delete-matte';
+      deleteBtn.textContent = 'Delete';
+      deleteBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteSavedRoute(item.id);
+      });
+
+      actions.append(repeatBtn, deleteBtn);
+      li.appendChild(actions);
+    }
+
+    li.addEventListener('click', () => {
+      state.expandedTimeId = state.expandedTimeId === item.id ? null : item.id;
+      renderTimesList();
+    });
+
+    el.timesList.appendChild(li);
   }
 }
 
-function handleCallerUpdate(info) {
-  el.nextCallText.textContent = info.displayShortText;
-  el.nextCallText.className = 'next-call-text';
-  if (info.nextDirection === 'right') {
-    el.nextCallText.classList.add('dir-right');
-  } else if (info.nextDirection === 'left') {
-    el.nextCallText.classList.add('dir-left');
+async function repeatSavedRoute(item) {
+  if (!item.waypoints || item.waypoints.length < 2) {
+    showError('Saved route has invalid waypoints.');
+    return;
+  }
+  state.settings.demoMode = Boolean(item.isDemo);
+  saveSettings();
+  state.waypoints = item.waypoints.map((w) => ({ ...w }));
+  state.routeLabel = item.name;
+  el.destInput.value = item.name;
+  switchTab('plan');
+  renderWaypointMarkers();
+  const ok = await planWaypointsRoute(state.waypoints);
+  if (ok) {
+    runCountdownThenStart();
+  }
+}
+
+function deleteSavedRoute(id) {
+  state.savedRoutes = state.savedRoutes.filter((r) => r.id !== id);
+  if (state.expandedTimeId === id) state.expandedTimeId = null;
+  persistSavedRoutes();
+  renderTimesList();
+}
+
+function setDemoMultiplier(mult) {
+  state.demoMultiplier = mult;
+  for (const btn of el.multButtons) {
+    btn.classList.toggle('active', Number(btn.dataset.mult) === mult);
+  }
+  if (state.demoDriver) {
+    state.demoDriver.speedKmh = state.settings.demoSpeedKmh * mult;
+  }
+}
+
+function getSeverityColorClass(call) {
+  if (!call || call.type === 'finish') return 'sev-blue';
+  const c = call.corner;
+  if (!c) return 'sev-blue';
+  if (c.isJunction) return 'sev-amber';
+  if (c.severity === 'hairpin' || c.severity === 1) return 'sev-red';
+  if (c.severity === 2) return 'sev-orange';
+  if (c.severity === 3 || c.severity === 4) return 'sev-amber';
+  return 'sev-green';
+}
+
+function getTargetSpeedKmh(call) {
+  if (!call || call.type === 'finish' || !call.corner) return null;
+  const c = call.corner;
+  if (c.isJunction) return null;
+  const speeds = state.settings.cornerSpeeds || DEFAULT_SETTINGS.cornerSpeeds;
+  if (c.severity === 'hairpin' || c.severity === 1) return speeds[1];
+  if (c.severity >= 2 && c.severity <= 4) return speeds[c.severity];
+  return null;
+}
+
+function getCallPresentation(call) {
+  if (!call || call.type === 'finish') {
+    return {
+      dirLabel: 'Finish',
+      tileLabel: 'FIN',
+      modifiers: [],
+      sevClass: 'sev-blue',
+      arrowType: 'finish',
+      targetKmh: null,
+    };
   }
 
-  el.cautionBadge.classList.toggle('hidden', !info.isCaution);
-  el.callHero.classList.toggle('caution-active', Boolean(info.isCaution));
+  const c = call.corner;
+  const dirTitle = c.direction === 'right' ? 'Right' : 'Left';
+  const sevClass = getSeverityColorClass(call);
+  const targetKmh = getTargetSpeedKmh(call);
 
-  el.nextCallDist.textContent = formatDistance(info.distanceToNextM, state.settings.units);
+  if (c.isJunction) {
+    return {
+      dirLabel: `Junction ${dirTitle}`,
+      tileLabel: 'JCT',
+      modifiers: [],
+      sevClass,
+      arrowType: `jct-${c.direction}`,
+      targetKmh: null,
+    };
+  }
 
-  const spd = formatSpeed(info.speedMps, state.settings.units);
+  const tileLabel = c.severity === 'hairpin' ? 'HP' : String(c.severity);
+  let arrowType = c.direction;
+  if (c.severity === 'hairpin') {
+    arrowType = `hp-${c.direction}`;
+  } else if (c.modifiers.includes('square')) {
+    arrowType = `sq-${c.direction}`;
+  }
+
+  return {
+    dirLabel: c.severity === 'hairpin' ? `Hairpin ${dirTitle}` : `${dirTitle} ${c.severity}`,
+    tileLabel,
+    modifiers: c.modifiers,
+    sevClass,
+    arrowType,
+    targetKmh,
+  };
+}
+
+function buildArrowSvg(arrowType, size = 34) {
+  const mirrorX = arrowType.endsWith('left') ? 'transform="scale(-1, 1)" transform-origin="12 12"' : '';
+  if (arrowType === 'finish') {
+    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>`;
+  }
+  if (arrowType.startsWith('hp-')) {
+    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><g ${mirrorX}><path d="M5 19V9a5 5 0 0 1 10 0v9"/><path d="M11 14l4 4 4-4"/></g></svg>`;
+  }
+  if (arrowType.startsWith('jct-') || arrowType.startsWith('sq-')) {
+    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><g ${mirrorX}><path d="M6 19V8h11"/><path d="M13 4l4 4-4 4"/></g></svg>`;
+  }
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><g ${mirrorX}><path d="M6 19v-5a6 6 0 0 1 6-6h6"/><path d="M14 4l4 4-4 4"/></g></svg>`;
+}
+
+function getUpcomingTwoCalls(paceNotes, distAlongM) {
+  const steps = [];
+  for (const note of paceNotes) {
+    if (note.type === 'corner') {
+      steps.push({
+        type: 'corner',
+        corner: note.corner,
+        entryDist: note.corner.entryDist,
+        exitDist: note.corner.exitDist,
+      });
+      const linkedList = note.linkedCorners || (note.linkedCorner ? [note.linkedCorner] : []);
+      for (const lc of linkedList) {
+        steps.push({
+          type: 'corner',
+          corner: lc,
+          entryDist: lc.entryDist,
+          exitDist: lc.exitDist,
+        });
+      }
+    } else if (note.type === 'finish') {
+      steps.push({
+        type: 'finish',
+        entryDist: note.entryDist,
+        exitDist: note.exitDist,
+      });
+    }
+  }
+
+  const upcoming = steps.filter((s) => distAlongM <= s.exitDist + 5);
+  return {
+    first: upcoming[0] || { type: 'finish', entryDist: distAlongM, exitDist: distAlongM },
+    second: upcoming[1] || null,
+  };
+}
+
+function renderMainCornerCard(call, distAlongM) {
+  const callKey = `${call?.type || 'none'}-${Math.round(call?.entryDist || 0)}`;
+  if (state.lastCallKey && state.lastCallKey !== callKey) {
+    el.nextCallCard.classList.remove('card-swap');
+    void el.nextCallCard.offsetWidth;
+    el.nextCallCard.classList.add('card-swap');
+  }
+  state.lastCallKey = callKey;
+
+  const pres = getCallPresentation(call);
+  const swapClass = el.nextCallCard.classList.contains('card-swap') ? ' card-swap' : '';
+  el.nextCallCard.className = `pacenote-card smoked-glass ${pres.sevClass}${swapClass}`;
+  el.nextCornerTile.innerHTML = `${buildArrowSvg(pres.arrowType, 34)}<span class="turn-tile-label">${pres.tileLabel}</span>`;
+  el.nextCallDir.textContent = pres.dirLabel;
+
+  if (pres.targetKmh !== null) {
+    el.nextTargetSpeed.textContent = formatKmhInUnits(pres.targetKmh, state.settings.units);
+    el.nextTargetSpeed.classList.remove('hidden');
+  } else {
+    el.nextTargetSpeed.classList.add('hidden');
+  }
+
+  el.nextCallMods.innerHTML = '';
+  for (const mod of pres.modifiers) {
+    const tag = document.createElement('span');
+    tag.className = 'mod-tag';
+    tag.textContent = mod;
+    el.nextCallMods.appendChild(tag);
+  }
+
+  const distM = Math.max(0, (call?.entryDist || 0) - distAlongM);
+  el.nextCallDist.textContent = formatCallMeters(distM, state.settings.units);
+
+  const pct = Math.max(0, Math.min(100, ((300 - distM) / 300) * 100));
+  el.nextCallProgress.style.width = `${pct.toFixed(1)}%`;
+  el.nextCallDot.style.left = `${pct.toFixed(1)}%`;
+}
+
+function renderAfterCallCard(call, distAlongM) {
+  if (!call) {
+    el.afterCallCard.className = 'next-pill smoked-glass sev-blue';
+    el.afterCornerChip.innerHTML = '';
+    el.afterCallText.textContent = '—';
+    el.afterCallDist.textContent = '—';
+    return;
+  }
+  const pres = getCallPresentation(call);
+  el.afterCallCard.className = `next-pill smoked-glass ${pres.sevClass}`;
+  el.afterCornerChip.innerHTML = `${buildArrowSvg(pres.arrowType, 14)}<span>${pres.tileLabel}</span>`;
+  el.afterCallText.textContent = pres.modifiers.length
+    ? `${pres.dirLabel} ${pres.modifiers.join(' ')}`
+    : pres.dirLabel;
+  const distM = Math.max(0, call.entryDist - distAlongM);
+  el.afterCallDist.textContent = formatCallMeters(distM, state.settings.units);
+}
+
+function computeRouteHeading(distAlongM, fallbackPos) {
+  const pts = state.analysis?.points || [];
+  if (pts.length >= 2) {
+    let idx = pts.findIndex((p) => p.dist >= distAlongM);
+    if (idx < 0) idx = pts.length - 1;
+    const aheadIdx = Math.min(pts.length - 1, idx + 2);
+    const backIdx = Math.max(0, aheadIdx - 2);
+    if (aheadIdx > backIdx) {
+      return bearingDeg(pts[backIdx], pts[aheadIdx]);
+    }
+  }
+  if (state.prevCarPos && fallbackPos) {
+    return bearingDeg(state.prevCarPos, fallbackPos);
+  }
+  return state.currentHeadingDeg;
+}
+
+function updateRunStats(info) {
+  const now = Date.now();
+  const effectiveSpeedMps = state.settings.demoMode
+    ? info.speedMps / Math.max(1, state.demoMultiplier)
+    : info.speedMps;
+
+  if (state.runStats.lastSampleMs !== null) {
+    const dtMs = Math.max(0, Math.min(3000, now - state.runStats.lastSampleMs));
+    if (effectiveSpeedMps >= MIN_MOVING_SPEED_MPS) {
+      state.runStats.movingTimeMs += dtMs;
+    }
+  }
+  state.runStats.lastSampleMs = now;
+  state.runStats.lastDistM = info.distAlongM;
+
+  if (effectiveSpeedMps > state.runStats.topSpeedMps) {
+    state.runStats.topSpeedMps = effectiveSpeedMps;
+  }
+  if (effectiveSpeedMps >= MIN_MOVING_SPEED_MPS && effectiveSpeedMps < state.runStats.minSpeedMps) {
+    state.runStats.minSpeedMps = effectiveSpeedMps;
+  }
+
+  if (info.carPos && info.distAlongM - state.runStats.lastTraceDistM >= 20) {
+    state.runStats.lastTraceDistM = info.distAlongM;
+    state.runStats.trace.push({
+      lat: info.carPos.lat,
+      lng: info.carPos.lng,
+      speedMps: effectiveSpeedMps,
+    });
+  }
+}
+
+function computeAdaptiveZoom(speedMps) {
+  const speedKmh = speedMps * 3.6;
+  if (speedKmh <= 40) return 17;
+  if (speedKmh >= 90) return 15;
+  const raw = 17 - ((speedKmh - 40) / 50) * 2;
+  return Math.round(raw * 4) / 4;
+}
+
+function handleCallerUpdate(info) {
+  if (state.hasFinished) return;
+
+  if (!info.isDeadReckoned) {
+    updateRunStats(info);
+    if (state.currentDriveLog && !state.settings.demoMode && info.carPos) {
+      state.currentDriveLog.fixes.push({
+        t: Date.now(),
+        lat: Number(info.carPos.lat.toFixed(6)),
+        lon: Number(info.carPos.lng.toFixed(6)),
+        acc: info.accuracyM !== null ? Math.round(info.accuracyM) : null,
+        speed: Number(info.speedMps.toFixed(2)),
+        idx: info.snapIndex ?? 0,
+      });
+    }
+  }
+
+  const { first, second } = getUpcomingTwoCalls(state.paceNotes, info.distAlongM);
+  renderMainCornerCard(first, info.distAlongM);
+  renderAfterCallCard(second, info.distAlongM);
+
+  const totalDist = Math.max(1, state.analysis?.totalDistanceM || 1);
+  const railPct = Math.max(0, Math.min(100, (info.distAlongM / totalDist) * 100));
+  el.routeRailFill.style.height = `${railPct.toFixed(1)}%`;
+  el.routeRailDot.style.bottom = `${railPct.toFixed(1)}%`;
+
+  const displayedSpeedMps = state.settings.demoMode
+    ? info.speedMps / Math.max(1, state.demoMultiplier)
+    : info.speedMps;
+  const spd = formatSpeed(displayedSpeedMps, state.settings.units);
   el.currentSpeed.textContent = String(spd.value);
   el.speedUnit.textContent = spd.unit;
 
-  const remM = Math.max(0, (state.analysis?.totalDistanceM || 0) - info.distAlongM);
-  el.stageRemaining.textContent = formatDistance(remM, state.settings.units);
+  const distParts = formatDistanceParts(info.distAlongM, state.settings.units);
+  el.distanceDriven.textContent = distParts.value;
+  el.distanceUnit.textContent = distParts.unit;
 
-  if (state.carMarker && info.carPos) {
-    state.carMarker.setLatLng([info.carPos.lat, info.carPos.lng]);
-    state.driveMap?.panTo([info.carPos.lat, info.carPos.lng], { animate: false });
+  if (info.carPos && state.driveMap) {
+    const targetHeading =
+      info.movementHeadingDeg !== null && info.movementHeadingDeg !== undefined
+        ? info.movementHeadingDeg
+        : computeRouteHeading(info.distAlongM, info.carPos);
+    state.currentHeadingDeg = smoothAngleDeg(state.currentHeadingDeg, targetHeading, 0.4);
+    state.prevCarPos = info.carPos;
+
+    setMapRotation(state.currentHeadingDeg);
+
+    const targetZoom = computeAdaptiveZoom(displayedSpeedMps);
+    const now = Date.now();
+    if (Math.abs(targetZoom - state.lastDriveZoom) >= 0.25 && now - state.lastZoomAtMs > 900) {
+      state.lastDriveZoom = targetZoom;
+      state.lastZoomAtMs = now;
+      state.driveMap.setView([info.carPos.lat, info.carPos.lng], targetZoom, { animate: true });
+    } else {
+      state.driveMap.panTo([info.carPos.lat, info.carPos.lng], { animate: false });
+    }
   }
 }
 
 async function handleReroute(currentPos) {
-  if (!state.destination || !state.isDriving) return;
-  el.reroutePill.classList.remove('hidden');
+  if (!state.waypoints.length || !state.isDriving) return;
+  const remainingWaypoints = [currentPos, state.waypoints[state.waypoints.length - 1]];
   try {
-    const { rawPoints, steps } = await fetchRoutePoints(currentPos, state.destination);
+    const { rawPoints, steps } = await fetchOsrmWaypoints(remainingWaypoints);
     const analysis = analyzeRoute(rawPoints, { steps });
     state.analysis = analysis;
     rebuildPaceNotes();
@@ -632,13 +2037,55 @@ async function handleReroute(currentPos) {
       state.caller.isRerouting = false;
       state.caller.offRouteSinceMs = null;
     }
-  } finally {
-    el.reroutePill.classList.add('hidden');
+  }
+}
+
+async function handleTryDemo() {
+  unlockSpeech();
+  state.settings.demoMode = true;
+  saveSettings();
+  syncSettingsUI();
+
+  if (state.analysis) {
+    runCountdownThenStart();
+    return;
+  }
+
+  el.tryDemoBtn.disabled = true;
+  state.waypoints = DEMO_STAGE_WAYPOINTS.map((w) => ({ ...w }));
+  state.routeLabel = 'Col de Turini (Demo Stage)';
+  el.destInput.value = state.routeLabel;
+  renderWaypointMarkers();
+  const ok = await planWaypointsRoute(state.waypoints);
+  el.tryDemoBtn.disabled = false;
+  if (ok) {
+    runCountdownThenStart();
   }
 }
 
 function bindEvents() {
   el.errorClose.addEventListener('click', hideError);
+  el.swUpdateBanner?.addEventListener('click', () => {
+    if (state.waitingSw) {
+      state.waitingSw.postMessage({ type: 'SKIP_WAITING' });
+    } else {
+      window.location.reload();
+    }
+  });
+  el.checkVoiceChip?.addEventListener('click', () => testVoice('Co-driver ready'));
+  el.testVoiceBtn?.addEventListener('click', () => testVoice());
+  el.exportLogBtn?.addEventListener('click', exportLatestDriveLog);
+
+  for (const btn of el.navButtons) {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  }
+
+  el.planZoomIn.addEventListener('click', () => state.planMap?.zoomIn());
+  el.planZoomOut.addEventListener('click', () => state.planMap?.zoomOut());
+  el.gpsOrbBtn.addEventListener('click', () => centerPlanOnGps(15));
+
+  el.undoWpBtn.addEventListener('click', undoWaypoint);
+  el.calcRouteBtn.addEventListener('click', () => planWaypointsRoute(state.waypoints));
 
   el.destInput.addEventListener('input', () => {
     clearTimeout(state.searchTimer);
@@ -665,15 +2112,52 @@ function bindEvents() {
     el.toggleDebugBtn.textContent = isHidden ? 'Show detected corners' : 'Hide detected corners';
   });
 
-  el.settingsBtn.addEventListener('click', () => {
-    populateVoices();
-    syncSettingsUI();
-    el.settingsModal.classList.remove('hidden');
+  el.oledModeToggle.addEventListener('change', () => {
+    state.settings.oledMode = el.oledModeToggle.checked;
+    saveSettings();
+    applyOledMode();
   });
 
-  const closeSettings = () => el.settingsModal.classList.add('hidden');
-  el.settingsClose.addEventListener('click', closeSettings);
-  el.settingsDone.addEventListener('click', closeSettings);
+  el.mirrorModeToggle.addEventListener('change', () => {
+    state.settings.mirrorMode = el.mirrorModeToggle.checked;
+    saveSettings();
+    applyMirrorMode();
+  });
+
+  el.hudMirrorBtn.addEventListener('click', () => {
+    state.settings.mirrorMode = !state.settings.mirrorMode;
+    saveSettings();
+    applyMirrorMode();
+  });
+
+  for (const btn of el.unitsButtons) {
+    btn.addEventListener('click', () => {
+      state.settings.units = btn.dataset.units;
+      saveSettings();
+      syncSettingsUI();
+      rebuildPaceNotes();
+      renderSummaryAndDebug();
+      renderTimesList();
+    });
+  }
+
+  el.voiceCalloutsToggle.addEventListener('change', () => {
+    state.settings.voiceEnabled = el.voiceCalloutsToggle.checked;
+    saveSettings();
+    rebuildPaceNotes();
+    if (!state.settings.voiceEnabled && isSpeechSupported()) {
+      window.speechSynthesis.cancel();
+    }
+  });
+
+  for (const btn of el.timingButtons) {
+    btn.addEventListener('click', () => {
+      state.settings.leadSeconds = Number(btn.dataset.lead);
+      saveSettings();
+      syncSettingsUI();
+      rebuildPaceNotes();
+    });
+  }
 
   el.voiceSelect.addEventListener('change', () => {
     state.settings.voiceURI = el.voiceSelect.value;
@@ -681,57 +2165,30 @@ function bindEvents() {
     rebuildPaceNotes();
   });
 
-  el.speechRate.addEventListener('input', () => {
-    state.settings.speechRate = Number(el.speechRate.value);
-    el.speechRateVal.textContent = state.settings.speechRate.toFixed(2);
+  for (const item of el.cornerSliders) {
+    item.input.addEventListener('input', () => {
+      const kmh = Number(item.input.value);
+      state.settings.cornerSpeeds[item.sev] = kmh;
+      item.valEl.textContent = formatKmhInUnits(kmh, state.settings.units);
+      updateSliderFill(item.input);
+      saveSettings();
+    });
+  }
+
+  for (const btn of el.multButtons) {
+    btn.addEventListener('click', () => setDemoMultiplier(Number(btn.dataset.mult)));
+  }
+
+  el.startBtn.addEventListener('click', () => {
+    state.settings.demoMode = false;
     saveSettings();
-    rebuildPaceNotes();
+    waitForAccurateGpsThenCountdown();
   });
-
-  el.callStyle.addEventListener('change', () => {
-    state.settings.callStyle = el.callStyle.value;
-    saveSettings();
-    rebuildPaceNotes();
-    renderSummaryAndDebug();
-  });
-
-  el.unitsSelect.addEventListener('change', () => {
-    state.settings.units = el.unitsSelect.value;
-    saveSettings();
-    rebuildPaceNotes();
-    renderSummaryAndDebug();
-  });
-
-  el.leadTime.addEventListener('input', () => {
-    state.settings.leadSeconds = Number(el.leadTime.value);
-    el.leadTimeVal.textContent = String(state.settings.leadSeconds);
-    saveSettings();
-    rebuildPaceNotes();
-  });
-
-  el.demoModeToggle.addEventListener('change', () => {
-    state.settings.demoMode = el.demoModeToggle.checked;
-    el.demoBadge.classList.toggle('hidden', !state.settings.demoMode);
-    saveSettings();
-  });
-
-  const updateDemoSpeed = (val) => {
-    state.settings.demoSpeedKmh = Number(val);
-    el.demoSpeed.value = val;
-    el.demoSpeedVal.textContent = String(val);
-    el.driveDemoSpeed.value = val;
-    el.driveDemoSpeedVal.textContent = String(val);
-    saveSettings();
-    if (state.demoDriver) {
-      state.demoDriver.setSpeedKmh(state.settings.demoSpeedKmh);
-    }
-  };
-
-  el.demoSpeed.addEventListener('input', () => updateDemoSpeed(el.demoSpeed.value));
-  el.driveDemoSpeed.addEventListener('input', () => updateDemoSpeed(el.driveDemoSpeed.value));
-
-  el.startBtn.addEventListener('click', startDrive);
-  el.stopBtn.addEventListener('click', stopDrive);
+  el.tryDemoBtn.addEventListener('click', handleTryDemo);
+  el.countdownCancel.addEventListener('click', cancelCountdown);
+  el.stopBtn.addEventListener('click', () => stopDrive('plan'));
+  el.finishCancelBtn.addEventListener('click', () => stopDrive('plan'));
+  el.finishSaveBtn.addEventListener('click', saveCompletedRoute);
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && state.isDriving) {
@@ -745,12 +2202,28 @@ function bindEvents() {
 }
 
 function bootstrap() {
+  window.__rallyBooted = true;
+  window.addEventListener('error', (event) => {
+    showMapFallbackError(event.message || 'Unexpected error occurred.');
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    const msg = event.reason?.message || String(event.reason || 'Unexpected async error.');
+    showError(msg);
+  });
+
   syncSettingsUI();
   bindEvents();
   initDisclaimer();
+  initVoiceSearch();
   populateVoices();
+  renderWaypointMarkers();
+  renderTimesList();
   registerServiceWorker();
   initMapsAndSearch();
 }
 
-bootstrap();
+try {
+  bootstrap();
+} catch (err) {
+  showMapFallbackError(err?.message || 'Failed to initialize RallyCall.');
+}

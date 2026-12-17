@@ -21,16 +21,18 @@ export const CORNER_CONFIG = {
   MIN_CORNER_ANGLE_DEG: 15,
   TIGHTENS_OPENS_RATIO: 0.3,
   LONG_CORNER_M: 80,
-  SQUARE_MAX_CORE_M: 30,
+  SQUARE_MAX_CORE_M: 25,
   SQUARE_MIN_ANGLE_DEG: 70,
   SQUARE_MAX_ANGLE_DEG: 110,
   JUNCTION_STRAIGHT_RADIUS_M: 280,
-  JUNCTION_MAX_CORE_M: 35,
+  JUNCTION_MAX_CORE_M: 25,
+  JUNCTION_MAX_LOCAL_RADIUS_M: 14,
   JUNCTION_MIN_ANGLE_DEG: 55,
   JUNCTION_MAX_ANGLE_DEG: 130,
-  INTO_MAX_GAP_M: 60,
-  AND_MAX_GAP_M: 120,
-  STRAIGHT_CALL_MIN_GAP_M: 150,
+  INTO_MAX_GAP_M: 30,
+  AND_MAX_GAP_M: 40,
+  FLAT_MIN_GAP_M: 400,
+  MAX_CHAIN_CORNERS: 3,
 };
 
 /**
@@ -181,7 +183,7 @@ export function mapRadiusToSeverity(radiusM) {
   return 6;
 }
 
-function detectJunction(apexIdx, coreLengthM, absAngle, smoothedRadius, points, steps) {
+function detectJunction(apexIdx, coreLengthM, absAngle, minLocalRadius, smoothedRadius, points, steps) {
   // Check Google navigation step maneuvers near the corner if provided.
   if (steps && steps.length > 0) {
     const midPt = points[apexIdx];
@@ -200,6 +202,7 @@ function detectJunction(apexIdx, coreLengthM, absAngle, smoothedRadius, points, 
 
   if (
     coreLengthM > CORNER_CONFIG.JUNCTION_MAX_CORE_M ||
+    minLocalRadius > CORNER_CONFIG.JUNCTION_MAX_LOCAL_RADIUS_M ||
     absAngle < CORNER_CONFIG.JUNCTION_MIN_ANGLE_DEG ||
     absAngle > CORNER_CONFIG.JUNCTION_MAX_ANGLE_DEG
   ) {
@@ -350,32 +353,49 @@ export function analyzeRoute(polylineOrPoints, options = {}) {
       apexIndex,
       coreLengthM,
       absAngle,
+      minLocalRadius,
       smoothedRadius,
       points,
       options.steps
     );
 
-    const severity = isJunction ? 'junction' : mapRadiusToSeverity(minRadius);
+    let severity = isJunction ? 'junction' : mapRadiusToSeverity(minRadius);
     const modifiers = [];
+    let tightensTo = null;
+    let opensTo = null;
 
     if (!isJunction) {
-      // Compare entry half vs exit half core radius for tightens / opens (> 30% change).
-      if (coreLengthM >= 40 && coreIndices.length >= 4) {
-        const mid = Math.floor(coreIndices.length / 2);
+      // Compare entry third vs exit third interior core radius for tightens / opens (> 30% change).
+      const validCore = coreIndices.filter((idx) => localRadii[idx] < CORNER_CONFIG.MAX_CORNER_RADIUS_M);
+      if (coreLengthM >= 60 && validCore.length >= 6) {
+        const interior = validCore.slice(1, -1);
+        const chunk = Math.max(2, Math.floor(interior.length / 3));
         let entrySum = 0;
         let exitSum = 0;
-        for (let k = 0; k < mid; k++) {
-          entrySum += localRadii[coreIndices[k]];
+        for (let k = 0; k < chunk; k++) {
+          entrySum += localRadii[interior[k]];
         }
-        for (let k = mid; k < coreIndices.length; k++) {
-          exitSum += localRadii[coreIndices[k]];
+        for (let k = interior.length - chunk; k < interior.length; k++) {
+          exitSum += localRadii[interior[k]];
         }
-        const entryR = entrySum / mid;
-        const exitR = exitSum / (coreIndices.length - mid);
+        const entryR = entrySum / chunk;
+        const exitR = exitSum / chunk;
+        const sevRank = (s) => (s === 'hairpin' ? 0 : s);
+        const entrySev = mapRadiusToSeverity(entryR);
+        const exitSev = mapRadiusToSeverity(exitR);
+
         if (exitR < entryR * (1 - CORNER_CONFIG.TIGHTENS_OPENS_RATIO)) {
           modifiers.push('tightens');
+          if (sevRank(entrySev) > sevRank(exitSev)) {
+            severity = entrySev;
+            tightensTo = exitSev;
+          }
         } else if (exitR > entryR * (1 + CORNER_CONFIG.TIGHTENS_OPENS_RATIO)) {
           modifiers.push('opens');
+          if (sevRank(exitSev) > sevRank(entrySev)) {
+            severity = entrySev;
+            opensTo = exitSev;
+          }
         }
       }
 
@@ -408,6 +428,8 @@ export function analyzeRoute(polylineOrPoints, options = {}) {
       length: Math.round(lengthM),
       coreLength: Math.round(coreLengthM),
       severity,
+      tightensTo,
+      opensTo,
       isJunction,
       modifiers,
     });
@@ -416,14 +438,31 @@ export function analyzeRoute(polylineOrPoints, options = {}) {
   return { points, corners, totalDistanceM };
 }
 
-function roundStraightDistance(meters, units = 'metric') {
-  if (units === 'imperial') {
-    const yards = meters * 1.09361;
-    if (yards >= 500) return { value: Math.round(yards / 100) * 100, unitLabel: 'yards' };
-    return { value: Math.max(50, Math.round(yards / 50) * 50), unitLabel: 'yards' };
+const SPOKEN_DIGITS = {
+  hairpin: 'hairpin',
+  1: 'one',
+  2: 'two',
+  3: 'three',
+  4: 'four',
+  5: 'five',
+  6: 'six',
+};
+
+function roundGapDistance(meters, units = 'metric') {
+  const raw = units === 'imperial' ? meters * 1.09361 : meters;
+  const unitLabel = units === 'imperial' ? 'yards' : '';
+  let value;
+  if (raw <= 200) {
+    value = Math.max(40, Math.round(raw / 10) * 10);
+  } else {
+    value = Math.round(raw / 50) * 50;
   }
-  if (meters >= 500) return { value: Math.round(meters / 100) * 100, unitLabel: '' };
-  return { value: Math.max(50, Math.round(meters / 50) * 50), unitLabel: '' };
+  return { value: Math.min(1000, value), unitLabel };
+}
+
+function spokenDistanceWord(value) {
+  if (value >= 1000) return 'one thousand';
+  return String(value);
 }
 
 function mapSeverityToSimple(severity) {
@@ -432,10 +471,33 @@ function mapSeverityToSimple(severity) {
   return 'Easy';
 }
 
+function formatModifiersText(corner, spoken = false) {
+  const parts = [];
+  for (const m of corner.modifiers) {
+    if (m === 'tightens' && corner.tightensTo !== null && corner.tightensTo !== undefined) {
+      const target = spoken
+        ? SPOKEN_DIGITS[corner.tightensTo] || corner.tightensTo
+        : corner.tightensTo === 'hairpin'
+          ? 'HP'
+          : corner.tightensTo;
+      parts.push(`tightens to ${target}`);
+    } else if (m === 'opens' && corner.opensTo !== null && corner.opensTo !== undefined) {
+      const target = spoken
+        ? SPOKEN_DIGITS[corner.opensTo] || corner.opensTo
+        : corner.opensTo;
+      parts.push(`opens to ${target}`);
+    } else {
+      parts.push(m);
+    }
+  }
+  return parts.length ? ` ${parts.join(' ')}` : '';
+}
+
 export function formatCornerCall(corner, style = 'rally') {
   const dirWord = corner.direction === 'right' ? 'Right' : 'Left';
   const dirAbbr = corner.direction === 'right' ? 'R' : 'L';
-  const modStr = corner.modifiers.length ? ` ${corner.modifiers.join(' ')}` : '';
+  const shortMods = formatModifiersText(corner, false);
+  const spokenMods = formatModifiersText(corner, true);
 
   if (corner.isJunction) {
     return {
@@ -447,8 +509,8 @@ export function formatCornerCall(corner, style = 'rally') {
 
   if (corner.severity === 'hairpin') {
     return {
-      shortText: `${dirAbbr} HP${modStr}`,
-      spokenText: `Hairpin ${corner.direction}${modStr}`,
+      shortText: `${dirAbbr} HP${shortMods}`,
+      spokenText: `Hairpin ${corner.direction}${spokenMods}`,
       isCaution: true,
     };
   }
@@ -456,15 +518,16 @@ export function formatCornerCall(corner, style = 'rally') {
   if (style === 'simple') {
     const simpleLabel = mapSeverityToSimple(corner.severity);
     return {
-      shortText: `${dirAbbr} ${simpleLabel.toUpperCase()}${modStr}`,
-      spokenText: `${simpleLabel} ${corner.direction}${modStr}`,
+      shortText: `${dirAbbr} ${simpleLabel.toUpperCase()}${shortMods}`,
+      spokenText: `${simpleLabel} ${corner.direction}${spokenMods}`,
       isCaution: false,
     };
   }
 
+  const sevWord = SPOKEN_DIGITS[corner.severity] || corner.severity;
   return {
-    shortText: `${dirAbbr}${corner.severity}${modStr}`,
-    spokenText: `${dirWord} ${corner.severity}${modStr}`,
+    shortText: `${dirAbbr}${corner.severity}${shortMods}`,
+    spokenText: `${dirWord} ${sevWord}${spokenMods}`,
     isCaution: false,
   };
 }
@@ -489,7 +552,7 @@ export function buildPaceNotes(corners, totalDistanceM, options = {}) {
   });
 
   if (corners.length === 0) {
-    appendStraightCalls(notes, 0, totalDistanceM, units, 'straight-start');
+    appendStraightCall(notes, 0, totalDistanceM, units, 'straight-start');
     notes.push({
       id: 'finish',
       type: 'finish',
@@ -503,57 +566,60 @@ export function buildPaceNotes(corners, totalDistanceM, options = {}) {
     return notes;
   }
 
-  // Distance call from Start to first corner if > 150 m.
-  if (corners[0].entryDist > CORNER_CONFIG.STRAIGHT_CALL_MIN_GAP_M) {
-    appendStraightCalls(notes, 0, corners[0].entryDist, units, 'straight-0');
+  if (corners[0].entryDist >= CORNER_CONFIG.AND_MAX_GAP_M) {
+    appendStraightCall(notes, 0, corners[0].entryDist, units, 'straight-0');
   }
 
   let idx = 0;
   while (idx < corners.length) {
     const c1 = corners[idx];
     const fmt1 = formatCornerCall(c1, style);
-    const next = corners[idx + 1];
-    const gap = next ? next.entryDist - c1.exitDist : totalDistanceM - c1.exitDist;
-
     let shortText = fmt1.shortText;
     let spokenText = fmt1.isCaution ? `Caution, ${fmt1.spokenText}` : fmt1.spokenText;
     let isCaution = fmt1.isCaution;
     let exitDist = c1.exitDist;
-    let consumedNext = false;
-    let linkedCorner = null;
+    let tailCorner = c1;
+    const linkedCorners = [];
 
-    const afterNext = corners[idx + 2];
-    const nextGap = afterNext ? afterNext.entryDist - next.exitDist : Infinity;
+    // Chain at most MAX_CHAIN_CORNERS (3) corners with "into" (<30 m) or "and" (30-40 m).
+    let chainCount = 1;
+    while (chainCount < CORNER_CONFIG.MAX_CHAIN_CORNERS && idx + chainCount < corners.length) {
+      const nextC = corners[idx + chainCount];
+      const gap = nextC.entryDist - tailCorner.exitDist;
+      if (gap >= CORNER_CONFIG.AND_MAX_GAP_M) break;
 
-    if (next && gap < CORNER_CONFIG.INTO_MAX_GAP_M) {
-      const fmt2 = formatCornerCall(next, style);
-      shortText = `${fmt1.shortText} > ${fmt2.shortText}`;
-      const part2 = fmt2.isCaution ? `caution ${fmt2.spokenText}` : fmt2.spokenText;
-      spokenText = `${spokenText}, into ${part2}`;
-      isCaution = isCaution || fmt2.isCaution;
-      exitDist = next.exitDist;
-      consumedNext = true;
-      linkedCorner = next;
-    } else if (next && gap <= CORNER_CONFIG.AND_MAX_GAP_M && nextGap >= CORNER_CONFIG.INTO_MAX_GAP_M) {
-      const fmt2 = formatCornerCall(next, style);
-      const rounded = roundStraightDistance(gap, units);
-      const gapPhrase = rounded.unitLabel
-        ? `${rounded.value} ${rounded.unitLabel}`
-        : `${rounded.value}`;
-      shortText = `${fmt1.shortText} · ${rounded.value} · ${fmt2.shortText}`;
-      const part2 = fmt2.isCaution ? `caution ${fmt2.spokenText}` : fmt2.spokenText;
-      spokenText = `${spokenText}, ${gapPhrase}, and ${part2}`;
-      isCaution = isCaution || fmt2.isCaution;
-      exitDist = next.exitDist;
-      consumedNext = true;
-      linkedCorner = next;
+      const linkWord = gap < CORNER_CONFIG.INTO_MAX_GAP_M ? 'into' : 'and';
+      const fmtNext = formatCornerCall(nextC, style);
+      const nextPart = fmtNext.isCaution ? `caution ${fmtNext.spokenText}` : fmtNext.spokenText;
+      shortText = `${shortText} ${linkWord === 'into' ? '>' : '&'} ${fmtNext.shortText}`;
+      spokenText = `${spokenText}, ${linkWord} ${nextPart}`;
+      isCaution = isCaution || fmtNext.isCaution;
+      exitDist = nextC.exitDist;
+      tailCorner = nextC;
+      linkedCorners.push(nextC);
+      chainCount++;
+    }
+
+    const nextFeatureIdx = idx + chainCount;
+    const nextCorner = corners[nextFeatureIdx];
+    const nextDist = nextCorner ? nextCorner.entryDist : totalDistanceM;
+    const gapAfter = nextDist - tailCorner.exitDist;
+
+    if (gapAfter >= CORNER_CONFIG.AND_MAX_GAP_M && gapAfter <= CORNER_CONFIG.FLAT_MIN_GAP_M && nextCorner) {
+      const rounded = roundGapDistance(gapAfter, units);
+      const distPhrase = rounded.unitLabel
+        ? `${spokenDistanceWord(rounded.value)} ${rounded.unitLabel}`
+        : spokenDistanceWord(rounded.value);
+      shortText = `${shortText} · ${rounded.value}`;
+      spokenText = `${spokenText}, ${distPhrase}`;
     }
 
     notes.push({
       id: c1.id,
       type: 'corner',
       corner: c1,
-      linkedCorner,
+      linkedCorner: linkedCorners[0] || null,
+      linkedCorners,
       entryDist: c1.entryDist,
       exitDist,
       shortText,
@@ -561,22 +627,11 @@ export function buildPaceNotes(corners, totalDistanceM, options = {}) {
       isCaution,
     });
 
-    const tailCorner = consumedNext ? next : c1;
-    const afterCorner = corners[consumedNext ? idx + 2 : idx + 1];
-    const nextDist = afterCorner ? afterCorner.entryDist : totalDistanceM;
-    const straightGap = nextDist - tailCorner.exitDist;
-
-    if (straightGap > CORNER_CONFIG.STRAIGHT_CALL_MIN_GAP_M) {
-      appendStraightCalls(
-        notes,
-        tailCorner.exitDist,
-        nextDist,
-        units,
-        `straight-${tailCorner.id}`
-      );
+    if (gapAfter > CORNER_CONFIG.FLAT_MIN_GAP_M) {
+      appendStraightCall(notes, tailCorner.exitDist, nextDist, units, `straight-${tailCorner.id}`);
     }
 
-    idx += consumedNext ? 2 : 1;
+    idx += chainCount;
   }
 
   notes.push({
@@ -593,44 +648,29 @@ export function buildPaceNotes(corners, totalDistanceM, options = {}) {
   return notes;
 }
 
-function appendStraightCalls(notes, fromDist, toDist, units, idPrefix) {
+function appendStraightCall(notes, fromDist, toDist, units, idPrefix) {
   const gap = toDist - fromDist;
-  if (gap <= CORNER_CONFIG.STRAIGHT_CALL_MIN_GAP_M) return;
+  if (gap < CORNER_CONFIG.AND_MAX_GAP_M) return;
 
-  // On very long straights (> 1 km), emit periodic distance updates every ~500 m.
-  if (gap > 1000) {
-    let cursor = fromDist;
-    let stepNum = 1;
-    while (toDist - cursor > 450) {
-      const remaining = toDist - cursor;
-      const chunk = remaining > 900 ? 500 : remaining;
-      const rounded = roundStraightDistance(chunk, units);
-      const label = rounded.unitLabel ? `${rounded.value} ${rounded.unitLabel}` : `${rounded.value}`;
-      notes.push({
-        id: `${idPrefix}-${stepNum++}`,
-        type: 'straight',
-        entryDist: cursor + 15,
-        exitDist: cursor + chunk,
-        triggerDist: cursor + 15,
-        shortText: `${rounded.value}${units === 'imperial' ? 'yd' : 'm'}`,
-        spokenText: label,
-        isCaution: false,
-      });
-      cursor += 500;
-    }
-    return;
-  }
+  const rounded = roundGapDistance(gap, units);
+  const distPhrase = rounded.unitLabel
+    ? `${spokenDistanceWord(rounded.value)} ${rounded.unitLabel}`
+    : spokenDistanceWord(rounded.value);
 
-  const rounded = roundStraightDistance(gap, units);
-  const label = rounded.unitLabel ? `${rounded.value} ${rounded.unitLabel}` : `${rounded.value}`;
+  const isFlat = gap > CORNER_CONFIG.FLAT_MIN_GAP_M;
+  const spokenText = isFlat ? `Flat ${distPhrase}` : distPhrase;
+  const shortText = isFlat
+    ? `FLAT ${rounded.value}${units === 'imperial' ? 'yd' : 'm'}`
+    : `${rounded.value}${units === 'imperial' ? 'yd' : 'm'}`;
+
   notes.push({
     id: idPrefix,
     type: 'straight',
     entryDist: fromDist + 15,
     exitDist: toDist,
     triggerDist: fromDist + 15,
-    shortText: `${rounded.value}${units === 'imperial' ? 'yd' : 'm'}`,
-    spokenText: label,
+    shortText,
+    spokenText,
     isCaution: false,
   });
 }
