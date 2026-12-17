@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d10" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>RallyCall — Virtual Rally Co-Driver</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="./style.css" />
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+    defer
+  ></script>
+</head>
+<body>
+  <div id="app">
+    <div id="error-banner" class="error-banner hidden" role="alert">
+      <span id="error-text"></span>
+      <button id="error-close" class="icon-btn" aria-label="Dismiss error">&times;</button>
+    </div>
+
+    <!-- PLAN SCREEN -->
+    <main id="plan-screen" class="screen active">
+      <header class="plan-header">
+        <div class="brand">
+          <span class="brand-badge">RC</span>
+          <div>
+            <h1>RallyCall</h1>
+            <p class="subtitle">Virtual Co-Driver</p>
+          </div>
+        </div>
+        <button id="settings-btn" class="btn btn-ghost" aria-label="Open Settings">Settings</button>
+      </header>
+
+      <div class="search-panel">
+        <div class="search-box-wrap">
+          <label for="destination-input" class="sr-only">Destination</label>
+          <input
+            id="destination-input"
+            type="text"
+            placeholder="Search destination..."
+            autocomplete="off"
+          />
+          <ul id="search-results" class="search-results hidden" role="listbox"></ul>
+        </div>
+        <div id="demo-badge" class="pill pill-demo hidden">DEMO</div>
+      </div>
+
+      <div id="plan-map" class="plan-map">
+        <div id="map-placeholder" class="map-placeholder">
+          <p>Loading map...</p>
+        </div>
+      </div>
+
+      <section id="route-summary" class="route-summary hidden">
+        <div class="summary-stats">
+          <div>
+            <span class="stat-label">Distance</span>
+            <strong id="summary-distance">—</strong>
+          </div>
+          <div>
+            <span class="stat-label">Corners</span>
+            <strong id="summary-corners">—</strong>
+          </div>
+          <div>
+            <span class="stat-label">Notes</span>
+            <strong id="summary-notes">—</strong>
+          </div>
+        </div>
+
+        <button id="toggle-debug-btn" class="btn btn-link" type="button">
+          Show detected corners
+        </button>
+
+        <div id="debug-corners-panel" class="debug-panel hidden">
+          <ul id="debug-corners-list" class="debug-list"></ul>
+        </div>
+      </section>
+
+      <footer class="plan-footer">
+        <button id="start-btn" class="btn btn-primary btn-lg" disabled>
+          Start Co-Driver
+        </button>
+      </footer>
+    </main>
+
+    <!-- DRIVE SCREEN -->
+    <main id="drive-screen" class="screen">
+      <header class="drive-header">
+        <div class="drive-status">
+          <span id="drive-mode-pill" class="pill">LIVE GPS</span>
+          <span id="reroute-pill" class="pill pill-warn hidden">REROUTING...</span>
+        </div>
+        <button id="stop-btn" class="btn btn-danger">STOP</button>
+      </header>
+
+      <section class="call-hero">
+        <div id="caution-badge" class="caution-badge hidden">CAUTION</div>
+        <div id="next-call-text" class="next-call-text">READY</div>
+        <div id="next-call-distance" class="next-call-distance">—</div>
+        <div id="spoken-caption" class="spoken-caption">Waiting for route start...</div>
+      </section>
+
+      <section class="drive-metrics">
+        <div class="metric-card">
+          <span class="metric-label">SPEED</span>
+          <div class="metric-value-row">
+            <strong id="current-speed" class="metric-value">0</strong>
+            <span id="speed-unit" class="metric-unit">km/h</span>
+          </div>
+        </div>
+        <div class="metric-card">
+          <span class="metric-label">STAGE LEFT</span>
+          <div class="metric-value-row">
+            <strong id="stage-remaining" class="metric-value">—</strong>
+          </div>
+        </div>
+      </section>
+
+      <div id="demo-controls" class="demo-controls hidden">
+        <label for="drive-demo-speed">Demo Speed: <strong id="drive-demo-speed-val">60</strong> km/h</label>
+        <input id="drive-demo-speed" type="range" min="20" max="140" step="5" value="60" />
+      </div>
+
+      <div id="drive-map" class="drive-map"></div>
+    </main>
+
+    <!-- SETTINGS MODAL -->
+    <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="modal-card">
+        <header class="modal-header">
+          <h2 id="settings-title">Settings</h2>
+          <button id="settings-close" class="icon-btn" aria-label="Close Settings">&times;</button>
+        </header>
+
+        <div class="modal-body">
+          <div class="field">
+            <label for="voice-select">Voice</label>
+            <select id="voice-select"></select>
+          </div>
+
+          <div class="field">
+            <label for="speech-rate">Speech Rate: <strong id="speech-rate-val">1.05</strong>x</label>
+            <input id="speech-rate" type="range" min="0.7" max="1.5" step="0.05" value="1.05" />
+          </div>
+
+          <div class="field">
+            <label for="call-style">Call Style</label>
+            <select id="call-style">
+              <option value="rally">Rally Numbers (1–6)</option>
+              <option value="simple">Simple (Easy / Medium / Hard)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="units-select">Distance &amp; Speed Units</label>
+            <select id="units-select">
+              <option value="metric">Metric (m, km/h)</option>
+              <option value="imperial">Imperial (yd, mph)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="lead-time">Lead Time: <strong id="lead-time-val">6</strong> s</label>
+            <input id="lead-time" type="range" min="3" max="12" step="1" value="6" />
+          </div>
+
+          <div class="field field-toggle">
+            <div>
+              <label for="demo-mode-toggle">Demo Mode</label>
+              <p class="field-hint">Simulate driving along the route at a set speed without GPS</p>
+            </div>
+            <input id="demo-mode-toggle" type="checkbox" class="toggle" />
+          </div>
+
+          <div class="field">
+            <label for="demo-speed">Demo Speed: <strong id="demo-speed-val">60</strong> km/h</label>
+            <input id="demo-speed" type="range" min="20" max="140" step="5" value="60" />
+          </div>
+        </div>
+
+        <footer class="modal-footer">
+          <button id="settings-done" class="btn btn-primary">Done</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- DISCLAIMER MODAL -->
+    <div id="disclaimer-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="disclaimer-title">
+      <div class="modal-card modal-disclaimer">
+        <header class="modal-header">
+          <h2 id="disclaimer-title">Safety Notice</h2>
+        </header>
+        <div class="modal-body">
+          <p class="disclaimer-text">
+            For fun and passengers only. Obey traffic laws. The driver must not look at or touch the phone while driving.
+          </p>
+        </div>
+        <footer class="modal-footer">
+          <button id="disclaimer-accept" class="btn btn-primary btn-lg">I Understand</button>
+        </footer>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
