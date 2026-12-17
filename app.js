@@ -18,10 +18,19 @@ import {
   VOICE_STYLES,
   DEFAULT_VOICE_STYLE,
   getDefaultVoiceId,
+  formatPhotonDestinationName,
+  selectSpeechVoiceForName,
   VoiceEngine,
 } from './voice.js';
+import {
+  MAP_STYLES,
+  STYLE_BY_ID,
+  AWS_TERRAIN_ATTRIBUTION,
+  buildStyleById,
+  resolveEffectiveStyleId,
+} from './styles/make-style.js';
 
-const APP_VERSION = 'v1.5.0 (build 20261217.2)';
+const APP_VERSION = 'v1.6.0 (build 20261217.3)';
 const STORAGE_SETTINGS_KEY = 'rallycall_settings_v1';
 const STORAGE_DISCLAIMER_KEY = 'rallycall_disclaimer_v1';
 const STORAGE_SAVED_ROUTES_KEY = 'rallycall_saved_routes_v1';
@@ -49,6 +58,11 @@ const DEFAULT_SETTINGS = {
   leadSeconds: 6,
   oledMode: false,
   mirrorMode: false,
+  mapStyle: 'gta',
+  autoDayNight: false,
+  mirrorHudBlack: true,
+  buildings3d: true,
+  cameraTilt: 55,
   demoMode: false,
   demoSpeedKmh: 60,
   cornerSpeeds: { 1: 35, 2: 50, 3: 70, 4: 90 },
@@ -67,6 +81,14 @@ const state = {
   lockLastTs: null,
   planMap: null,
   driveMap: null,
+  mapEngine: null,
+  planEffectiveStyleId: 'gta',
+  driveEffectiveStyleId: 'gta',
+  perfDowngraded: false,
+  fpsRafId: null,
+  fpsLastTs: 0,
+  fpsFrames: 0,
+  fpsLowStreakSec: 0,
   planOutlinePolyline: null,
   planPolyline: null,
   driveOutlinePolyline: null,
@@ -110,6 +132,10 @@ const state = {
   },
   searchTimer: null,
   searchAbort: null,
+  reverseAbort: null,
+  destToastTimer: null,
+  destAnnounceTimer: null,
+  destAnnounceGen: 0,
   speechRec: null,
   voiceAutoTimerId: null,
   voiceAutoRafId: null,
@@ -123,6 +149,7 @@ const el = {
   errorText: document.getElementById('error-text'),
   errorClose: document.getElementById('error-close'),
   swUpdateBanner: document.getElementById('sw-update-banner'),
+  destToast: document.getElementById('dest-toast'),
   bottomNav: document.getElementById('bottom-nav'),
   navButtons: Array.from(document.querySelectorAll('.nav-btn')),
   planScreen: document.getElementById('plan-screen'),
@@ -177,6 +204,14 @@ const el = {
   routeRailFill: document.getElementById('route-rail-fill'),
   routeRailDot: document.getElementById('route-rail-dot'),
   driveMapRotator: document.getElementById('drive-map-rotator'),
+  driveAttrib: document.getElementById('drive-attrib'),
+  mapStyleStrip: document.getElementById('map-style-strip'),
+  mapPerfNote: document.getElementById('map-perf-note'),
+  autoDayNightToggle: document.getElementById('auto-daynight-toggle'),
+  mirrorHudToggle: document.getElementById('mirror-hud-toggle'),
+  buildings3dToggle: document.getElementById('buildings-3d-toggle'),
+  cameraTiltSlider: document.getElementById('camera-tilt-slider'),
+  cameraTiltVal: document.getElementById('camera-tilt-val'),
   currentSpeed: document.getElementById('current-speed'),
   speedUnit: document.getElementById('speed-unit'),
   elapsedTime: document.getElementById('elapsed-time'),
@@ -251,12 +286,18 @@ function loadSettings() {
     const voiceVolume = parsed.voiceVolume !== undefined
       ? Math.max(0, Math.min(1, Number(parsed.voiceVolume)))
       : DEFAULT_SETTINGS.voiceVolume;
+    const mapStyle = STYLE_BY_ID[parsed.mapStyle] ? parsed.mapStyle : DEFAULT_SETTINGS.mapStyle;
+    const cameraTilt = parsed.cameraTilt !== undefined
+      ? Math.max(30, Math.min(65, Number(parsed.cameraTilt) || 55))
+      : DEFAULT_SETTINGS.cameraTilt;
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
       voiceId,
       voiceStyle,
       voiceVolume,
+      mapStyle,
+      cameraTilt,
       cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds, ...(parsed.cornerSpeeds || {}) },
     };
   } catch {
@@ -297,6 +338,86 @@ function showError(message) {
 
 function hideError() {
   el.errorBanner.classList.add('hidden');
+}
+
+function isStageActive() {
+  return Boolean(
+    state.isDriving ||
+      (el.countdownOverlay && !el.countdownOverlay.classList.contains('hidden'))
+  );
+}
+
+function cancelDestinationAnnounce() {
+  if (state.reverseAbort) {
+    state.reverseAbort.abort();
+    state.reverseAbort = null;
+  }
+  if (state.destAnnounceTimer) {
+    clearTimeout(state.destAnnounceTimer);
+    state.destAnnounceTimer = null;
+  }
+  state.destAnnounceGen++;
+}
+
+function showDestinationToast(name) {
+  if (!el.destToast) return;
+  el.destToast.textContent = `Destination: ${name}`;
+  el.destToast.classList.remove('hidden');
+  if (state.destToastTimer) {
+    clearTimeout(state.destToastTimer);
+  }
+  state.destToastTimer = setTimeout(() => {
+    el.destToast?.classList.add('hidden');
+    state.destToastTimer = null;
+  }, 3600);
+}
+
+function speakDestinationName(name) {
+  if (isStageActive() || state.settings.voiceEnabled === false) return;
+  if (!isSpeechSupported() || typeof SpeechSynthesisUtterance === 'undefined') return;
+  try {
+    window.speechSynthesis.cancel();
+    const utt = new SpeechSynthesisUtterance(name);
+    utt.rate = 0.95;
+    utt.volume = state.settings.voiceVolume ?? 1.0;
+    const match = selectSpeechVoiceForName(getAvailableVoices(), state.settings.voiceId);
+    if (match) utt.voice = match;
+    window.speechSynthesis.speak(utt);
+  } catch {
+    // Keep toast if speechSynthesis fails.
+  }
+}
+
+async function announceDestination(rawName) {
+  const name = String(rawName || '').trim() || 'Destination';
+  if (isStageActive()) return;
+
+  if (state.destAnnounceTimer) {
+    clearTimeout(state.destAnnounceTimer);
+    state.destAnnounceTimer = null;
+  }
+  const gen = ++state.destAnnounceGen;
+
+  showDestinationToast(name);
+  if (state.settings.voiceEnabled === false) return;
+
+  state.voiceEngine?.unlock();
+  try {
+    await state.voiceEngine?.speakCall({
+      id: 'destination-set',
+      type: 'destination_set',
+      spokenText: 'Destination set',
+    });
+  } catch {
+    // Continue cleanly if destination clip fails.
+  }
+
+  if (state.destAnnounceGen !== gen || isStageActive()) return;
+  state.destAnnounceTimer = setTimeout(() => {
+    state.destAnnounceTimer = null;
+    if (state.destAnnounceGen !== gen || isStageActive()) return;
+    speakDestinationName(name);
+  }, 250);
 }
 
 function formatDistanceParts(meters, units) {
@@ -402,7 +523,7 @@ function switchTab(tab) {
     btn.classList.toggle('active', btn.dataset.tab === tab);
   }
   if (tab === 'plan' && state.planMap) {
-    requestAnimationFrame(() => state.planMap.invalidateSize());
+    requestAnimationFrame(() => resizeMap(state.planMap));
   } else if (tab === 'times') {
     renderTimesList();
   }
@@ -419,6 +540,9 @@ function applyMirrorMode() {
   el.hudMirrorBtn.classList.toggle('active', mirrored);
   el.hudMirrorBtn.setAttribute('aria-pressed', String(mirrored));
   el.mirrorModeToggle.checked = mirrored;
+  if (state.planMap && state.driveMap) {
+    refreshActiveMapStyles();
+  }
 }
 
 function updateSliderFill(inputEl) {
@@ -433,6 +557,31 @@ function syncSettingsUI() {
   el.oledModeToggle.checked = Boolean(state.settings.oledMode);
   el.mirrorModeToggle.checked = Boolean(state.settings.mirrorMode);
   el.voiceCalloutsToggle.checked = state.settings.voiceEnabled !== false;
+  if (el.autoDayNightToggle) {
+    el.autoDayNightToggle.checked = Boolean(state.settings.autoDayNight);
+  }
+  if (el.mirrorHudToggle) {
+    el.mirrorHudToggle.checked = state.settings.mirrorHudBlack !== false;
+  }
+  if (el.buildings3dToggle) {
+    el.buildings3dToggle.checked = state.settings.buildings3d !== false;
+  }
+  const tilt = Math.max(30, Math.min(65, Number(state.settings.cameraTilt ?? 55)));
+  if (el.cameraTiltSlider) {
+    el.cameraTiltSlider.value = String(tilt);
+    updateSliderFill(el.cameraTiltSlider);
+  }
+  if (el.cameraTiltVal) {
+    el.cameraTiltVal.textContent = `${tilt}°`;
+  }
+  const activeMapStyle = state.settings.mapStyle || 'gta';
+  if (el.mapStyleStrip) {
+    for (const card of el.mapStyleStrip.querySelectorAll('.map-style-card')) {
+      const selected = card.dataset.styleId === activeMapStyle;
+      card.classList.toggle('active', selected);
+      card.setAttribute('aria-checked', String(selected));
+    }
+  }
   if (el.passengerModeToggle) {
     el.passengerModeToggle.checked = Boolean(state.passengerMode);
   }
@@ -856,10 +1005,10 @@ function selectVoiceFeature(feat) {
   if (!feat) return;
   const coords = feat.geometry?.coordinates;
   if (!coords || coords.length < 2) return;
-  const props = feat.properties || {};
-  const name = props.name || props.street || props.city || 'Destination';
-  const sub = formatPhotonSubtitle(props);
+  const name = formatPhotonDestinationName(feat);
+  const sub = formatPhotonSubtitle(feat.properties || {});
 
+  cancelDestinationAnnounce();
   el.destInput.value = sub ? `${name}, ${sub}` : name;
   state.routeLabel = name;
   closeVoiceOverlay();
@@ -877,11 +1026,7 @@ function selectVoiceFeature(feat) {
 
   renderWaypointMarkers();
   planWaypointsRoute(state.waypoints);
-
-  if (state.settings.voiceEnabled !== false) {
-    state.voiceEngine?.unlock();
-    state.voiceEngine?.speakCall('Destination set');
-  }
+  announceDestination(name);
 }
 
 function showVoiceAlternativeMatches() {
@@ -1093,8 +1238,11 @@ function centerPlanOnGps(zoomLevel = 15) {
       }
       state.origin = { lat: pos.coords.latitude, lng: pos.coords.longitude };
       state.hasGpsOrigin = true;
-      state.planMap?.setView([state.origin.lat, state.origin.lng], zoomLevel, { animate: true });
-      state.driveMap?.setView([state.origin.lat, state.origin.lng], 16.5, { animate: false });
+      setMapPosition(state.planMap, state.origin.lat, state.origin.lng, zoomLevel, true);
+      setMapPosition(state.driveMap, state.origin.lat, state.origin.lng, 16.5, false);
+      if (state.settings.autoDayNight) {
+        refreshActiveMapStyles();
+      }
     },
     (err) => {
       updatePreDriveGpsChip('none');
@@ -1117,18 +1265,272 @@ function showMapFallbackError(message) {
   showError(message);
 }
 
-function initMapsAndSearch() {
-  if (typeof window.L === 'undefined') {
-    showMapFallbackError('Failed to load Leaflet map library. Check your network connection.');
-    return;
+function resizeMap(map) {
+  if (!map) return;
+  if (state.mapEngine === 'maplibre') {
+    map.resize();
+  } else {
+    map.invalidateSize();
   }
+}
+
+function setMapPosition(map, lat, lng, zoom, animate = false) {
+  if (!map) return;
+  if (state.mapEngine === 'maplibre') {
+    if (animate) {
+      map.easeTo({ center: [lng, lat], zoom, duration: 500 });
+    } else {
+      map.jumpTo({ center: [lng, lat], zoom });
+    }
+  } else {
+    map.setView([lat, lng], zoom, { animate });
+  }
+}
+
+function isWebGLAvailable() {
+  try {
+    const canvas = document.createElement('canvas');
+    return Boolean(
+      window.WebGLRenderingContext &&
+        (canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getEffectiveStyleIds() {
+  const coords = state.hasGpsOrigin
+    ? state.origin
+    : state.planMap
+      ? { lat: state.planMap.getCenter().lat, lng: state.planMap.getCenter().lng }
+      : null;
+  const planId = resolveEffectiveStyleId({
+    selectedStyle: state.settings.mapStyle || 'gta',
+    autoDayNight: Boolean(state.settings.autoDayNight),
+    mirrorMode: false,
+    mirrorHudBlack: false,
+    forDriveHud: false,
+    coords,
+  });
+  const driveId = resolveEffectiveStyleId({
+    selectedStyle: state.settings.mapStyle || 'gta',
+    autoDayNight: Boolean(state.settings.autoDayNight),
+    mirrorMode: Boolean(state.settings.mirrorMode),
+    mirrorHudBlack: state.settings.mirrorHudBlack !== false,
+    forDriveHud: true,
+    coords,
+  });
+  return { planId, driveId };
+}
+
+function getStyleBuildOverrides() {
+  const allow3d = state.settings.buildings3d !== false && !state.perfDowngraded;
+  const overrides = { buildings3d: allow3d };
+  if (state.perfDowngraded) {
+    overrides.roadGlow = false;
+  }
+  return overrides;
+}
+
+function updateDriveAttributionText(styleId) {
+  if (!el.driveAttrib) return;
+  const base = 'OpenFreeMap \u00b7 OpenMapTiles \u00b7 \u00a9 OpenStreetMap contributors';
+  if (state.mapEngine === 'leaflet') {
+    el.driveAttrib.textContent = '\u00a9 OpenStreetMap contributors';
+  } else if (styleId === 'terrain') {
+    el.driveAttrib.textContent = `${base} \u00b7 ${AWS_TERRAIN_ATTRIBUTION}`;
+  } else {
+    el.driveAttrib.textContent = base;
+  }
+}
+
+function getDriveCameraPadding() {
+  const h = el.driveScreen?.clientHeight || window.innerHeight || 844;
+  return { top: Math.round(h * 0.34), bottom: 0, left: 0, right: 0 };
+}
+
+function destroyMaps() {
+  for (const m of state.waypointMarkers) m.remove();
+  state.waypointMarkers = [];
+  clearRouteOverlays();
+  if (state.planMap) {
+    try { state.planMap.remove(); } catch {}
+    state.planMap = null;
+  }
+  if (state.driveMap) {
+    try { state.driveMap.remove(); } catch {}
+    state.driveMap = null;
+  }
+  state.lastPlanStyleSig = '';
+  state.lastDriveStyleSig = '';
+}
+
+function buildRouteGeoJson(points) {
+  if (!points || points.length < 2) {
+    return { type: 'FeatureCollection', features: [] };
+  }
+  return {
+    type: 'FeatureCollection',
+    features: [{
+      type: 'Feature',
+      geometry: {
+        type: 'LineString',
+        coordinates: points.map((p) => [p.lng, p.lat]),
+      },
+    }],
+  };
+}
+
+function buildForwardGeoJson(points, distAlongM) {
+  if (!points || points.length < 2) {
+    return { type: 'FeatureCollection', features: [] };
+  }
+  const endDist = distAlongM + 300;
+  const coords = [];
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (p.dist >= distAlongM && p.dist <= endDist) {
+      coords.push([p.lng, p.lat]);
+    } else if (p.dist > endDist && coords.length > 0) {
+      coords.push([p.lng, p.lat]);
+      break;
+    }
+  }
+  if (coords.length < 2) return { type: 'FeatureCollection', features: [] };
+  return {
+    type: 'FeatureCollection',
+    features: [{
+      type: 'Feature',
+      geometry: { type: 'LineString', coordinates: coords },
+    }],
+  };
+}
+
+function buildCornersGeoJson(corners) {
+  return {
+    type: 'FeatureCollection',
+    features: (corners || []).map((c) => ({
+      type: 'Feature',
+      properties: { isHairpin: c.severity === 'hairpin' ? 1 : 0 },
+      geometry: { type: 'Point', coordinates: [c.apexPoint.lng, c.apexPoint.lat] },
+    })),
+  };
+}
+
+function syncMapLibreOverlays(map, styleId, isDrive) {
+  if (!map || state.mapEngine !== 'maplibre') return;
+  const entry = STYLE_BY_ID[styleId] || STYLE_BY_ID.gta;
+  const palette = entry.palette || STYLE_BY_ID.gta.palette;
+  const opts = entry.options || {};
+  const routeGeo = buildRouteGeoJson(state.analysis?.points);
+
+  if (!map.getSource('rally-route')) {
+    map.addSource('rally-route', { type: 'geojson', data: routeGeo });
+  } else {
+    map.getSource('rally-route').setData(routeGeo);
+  }
+
+  const showGlow = !opts.minimalRoads && !state.perfDowngraded;
+  if (showGlow && !map.getLayer('rally-route-glow')) {
+    map.addLayer({
+      id: 'rally-route-glow',
+      type: 'line',
+      source: 'rally-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': palette.routeGlow || palette.route || '#ff5a00',
+        'line-width': 14,
+        'line-blur': 8,
+        'line-opacity': 0.45,
+      },
+    });
+  }
+  if (!map.getLayer('rally-route-casing')) {
+    map.addLayer({
+      id: 'rally-route-casing',
+      type: 'line',
+      source: 'rally-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': palette.routeCasing || '#ffffff',
+        'line-width': opts.minimalRoads ? 10 : 9,
+      },
+    });
+  }
+  if (!map.getLayer('rally-route-line')) {
+    map.addLayer({
+      id: 'rally-route-line',
+      type: 'line',
+      source: 'rally-route',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': palette.route || '#ff5a00',
+        'line-width': opts.routeWidth || 6,
+      },
+    });
+  }
+
+  if (isDrive) {
+    const fwdGeo = buildForwardGeoJson(state.analysis?.points, state.caller?.currentDistM || 0);
+    if (!map.getSource('rally-forward')) {
+      map.addSource('rally-forward', { type: 'geojson', data: fwdGeo });
+    } else {
+      map.getSource('rally-forward').setData(fwdGeo);
+    }
+    if (!map.getLayer('rally-forward-line')) {
+      map.addLayer({
+        id: 'rally-forward-line',
+        type: 'line',
+        source: 'rally-forward',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': 3.5,
+          'line-dasharray': [2, 2],
+          'line-opacity': 0.92,
+        },
+      });
+    }
+  } else {
+    const cornerGeo = buildCornersGeoJson(state.analysis?.corners);
+    if (!map.getSource('rally-corners')) {
+      map.addSource('rally-corners', { type: 'geojson', data: cornerGeo });
+    } else {
+      map.getSource('rally-corners').setData(cornerGeo);
+    }
+    if (!map.getLayer('rally-corners-dots')) {
+      map.addLayer({
+        id: 'rally-corners-dots',
+        type: 'circle',
+        source: 'rally-corners',
+        paint: {
+          'circle-radius': ['case', ['==', ['get', 'isHairpin'], 1], 6, 4.5],
+          'circle-color': ['case', ['==', ['get', 'isHairpin'], 1], '#ef4444', '#e85d04'],
+          'circle-stroke-color': '#000000',
+          'circle-stroke-width': 1.5,
+        },
+      });
+    }
+  }
+}
+
+function initLeafletMaps(centerLat, centerLng, planZoom) {
+  if (typeof window.L === 'undefined') {
+    showMapFallbackError('Failed to load map library. Check your network connection.');
+    return false;
+  }
+  destroyMaps();
+  state.mapEngine = 'leaflet';
+  el.driveMapRotator?.classList.remove('maplibre-mode');
+  updateDriveAttributionText('classic');
 
   el.mapSpinner?.classList.add('hidden');
   el.mapPlaceholder.classList.add('hidden');
 
   state.planMap = L.map('plan-map', {
-    center: [state.origin.lat, state.origin.lng],
-    zoom: 13,
+    center: [centerLat, centerLng],
+    zoom: planZoom,
     zoomControl: false,
     attributionControl: true,
   });
@@ -1139,11 +1541,11 @@ function initMapsAndSearch() {
 
   state.planMap.on('click', (e) => {
     if (isDrivingLocked()) return;
-    addWaypoint({ lat: e.latlng.lat, lng: e.latlng.lng });
+    addWaypointFromMapTap({ lat: e.latlng.lat, lng: e.latlng.lng });
   });
 
   state.driveMap = L.map('drive-map', {
-    center: [state.origin.lat, state.origin.lng],
+    center: [centerLat, centerLng],
     zoom: 16.5,
     zoomSnap: 0.25,
     zoomDelta: 0.5,
@@ -1154,6 +1556,183 @@ function initMapsAndSearch() {
   L.tileLayer(OSM_TILE_URL, {
     maxZoom: 19,
   }).addTo(state.driveMap);
+
+  renderWaypointMarkers();
+  if (state.analysis) {
+    renderRouteOnMaps(state.analysis);
+  }
+  return true;
+}
+
+function initMapLibreMaps(centerLat, centerLng, planZoom) {
+  if (typeof window.maplibregl === 'undefined' || !isWebGLAvailable()) {
+    return initLeafletMaps(centerLat, centerLng, planZoom);
+  }
+  const { planId, driveId } = getEffectiveStyleIds();
+  if (planId === 'classic') {
+    return initLeafletMaps(centerLat, centerLng, planZoom);
+  }
+
+  destroyMaps();
+  const overrides = getStyleBuildOverrides();
+  const planStyle = buildStyleById(planId, overrides);
+  const driveStyle = buildStyleById(driveId, overrides);
+
+  try {
+    state.mapEngine = 'maplibre';
+    state.planEffectiveStyleId = planId;
+    state.driveEffectiveStyleId = driveId;
+    state.lastPlanStyleSig = `${planId}:${overrides.buildings3d}:${overrides.roadGlow ?? 'd'}`;
+    state.lastDriveStyleSig = `${driveId}:${overrides.buildings3d}:${overrides.roadGlow ?? 'd'}`;
+
+    el.driveMapRotator?.classList.add('maplibre-mode');
+    el.driveMapRotator.style.transform = '';
+    updateDriveAttributionText(driveId);
+
+    el.mapSpinner?.classList.add('hidden');
+    el.mapPlaceholder.classList.add('hidden');
+
+    const cappedPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+
+    state.planMap = new window.maplibregl.Map({
+      container: 'plan-map',
+      style: planStyle,
+      center: [centerLng, centerLat],
+      zoom: planZoom,
+      dragRotate: false,
+      pitchWithRotate: false,
+      touchPitch: false,
+      attributionControl: false,
+      pixelRatio: cappedPixelRatio,
+    });
+    state.planMap.touchZoomRotate.disableRotation();
+    state.planMap.addControl(new window.maplibregl.AttributionControl({ compact: false }), 'bottom-right');
+
+    state.planMap.on('click', (e) => {
+      if (isDrivingLocked()) return;
+      addWaypointFromMapTap({ lat: e.lngLat.lat, lng: e.lngLat.lng });
+    });
+
+    state.planMap.on('style.load', () => {
+      syncMapLibreOverlays(state.planMap, state.planEffectiveStyleId, false);
+    });
+
+    let fatalFallenBack = false;
+    const handleFatalError = (e) => {
+      if (fatalFallenBack) return;
+      const msg = String(e?.error?.message || '');
+      if (msg.includes('WebGL') || e?.error?.status === 404 && !state.planMap?.isStyleLoaded()) {
+        fatalFallenBack = true;
+        initLeafletMaps(centerLat, centerLng, planZoom);
+      }
+    };
+    state.planMap.on('error', handleFatalError);
+
+    state.driveMap = new window.maplibregl.Map({
+      container: 'drive-map',
+      style: driveStyle,
+      center: [centerLng, centerLat],
+      zoom: 17.5,
+      pitch: state.settings.cameraTilt ?? 55,
+      bearing: 0,
+      interactive: false,
+      attributionControl: false,
+      pixelRatio: cappedPixelRatio,
+    });
+
+    state.driveMap.on('style.load', () => {
+      syncMapLibreOverlays(state.driveMap, state.driveEffectiveStyleId, true);
+    });
+    state.driveMap.on('error', handleFatalError);
+
+    renderWaypointMarkers();
+    if (state.analysis) {
+      renderRouteOnMaps(state.analysis);
+    }
+    return true;
+  } catch {
+    return initLeafletMaps(centerLat, centerLng, planZoom);
+  }
+}
+
+function refreshActiveMapStyles() {
+  if (!state.planMap || !state.driveMap) return;
+  const { planId, driveId } = getEffectiveStyleIds();
+  const desiredEngine = planId === 'classic' || !isWebGLAvailable() || typeof window.maplibregl === 'undefined'
+    ? 'leaflet'
+    : 'maplibre';
+
+  if (desiredEngine !== state.mapEngine) {
+    const c = state.planMap.getCenter();
+    const z = state.planMap.getZoom();
+    if (desiredEngine === 'leaflet') {
+      initLeafletMaps(c.lat, c.lng, z);
+    } else {
+      initMapLibreMaps(c.lat, c.lng, z);
+    }
+    return;
+  }
+
+  if (state.mapEngine !== 'maplibre') return;
+
+  const overrides = getStyleBuildOverrides();
+  const planSig = `${planId}:${overrides.buildings3d}:${overrides.roadGlow ?? 'd'}`;
+  const driveSig = `${driveId}:${overrides.buildings3d}:${overrides.roadGlow ?? 'd'}`;
+
+  state.planEffectiveStyleId = planId;
+  state.driveEffectiveStyleId = driveId;
+  updateDriveAttributionText(driveId);
+
+  if (planSig !== state.lastPlanStyleSig) {
+    state.lastPlanStyleSig = planSig;
+    state.planMap.setStyle(buildStyleById(planId, overrides));
+  } else {
+    syncMapLibreOverlays(state.planMap, planId, false);
+  }
+
+  if (driveSig !== state.lastDriveStyleSig) {
+    state.lastDriveStyleSig = driveSig;
+    state.driveMap.setStyle(buildStyleById(driveId, overrides));
+  } else {
+    syncMapLibreOverlays(state.driveMap, driveId, true);
+  }
+}
+
+function renderMapStylePicker() {
+  if (!el.mapStyleStrip) return;
+  el.mapStyleStrip.innerHTML = '';
+  const activeId = state.settings.mapStyle || 'gta';
+
+  for (const styleEntry of MAP_STYLES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `map-style-card${styleEntry.id === activeId ? ' active' : ''}`;
+    btn.dataset.styleId = styleEntry.id;
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', String(styleEntry.id === activeId));
+    btn.innerHTML = `
+      <img class="map-style-thumb" src="./img/map-styles/${styleEntry.id}.webp" alt="${styleEntry.name} map preview" />
+      <span class="map-style-check" aria-hidden="true">\u2713</span>
+      <div class="map-style-info">
+        <span class="map-style-name">${styleEntry.name}</span>
+        <span class="map-style-desc">${styleEntry.description}</span>
+      </div>
+    `;
+    btn.addEventListener('click', () => {
+      state.settings.mapStyle = styleEntry.id;
+      if (state.settings.autoDayNight) {
+        state.settings.autoDayNight = false;
+      }
+      saveSettings();
+      syncSettingsUI();
+      refreshActiveMapStyles();
+    });
+    el.mapStyleStrip.appendChild(btn);
+  }
+}
+
+function initMapsAndSearch() {
+  initMapLibreMaps(state.origin.lat, state.origin.lng, 13);
 
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(
@@ -1166,8 +1745,11 @@ function initMapsAndSearch() {
         }
         state.origin = { lat: pos.coords.latitude, lng: pos.coords.longitude };
         state.hasGpsOrigin = true;
-        state.planMap.setView([state.origin.lat, state.origin.lng], 13);
-        state.driveMap.setView([state.origin.lat, state.origin.lng], 16.5);
+        setMapPosition(state.planMap, state.origin.lat, state.origin.lng, 13, false);
+        setMapPosition(state.driveMap, state.origin.lat, state.origin.lng, 17.5, false);
+        if (state.settings.autoDayNight) {
+          refreshActiveMapStyles();
+        }
       },
       () => {
         updatePreDriveGpsChip('none');
@@ -1185,14 +1767,24 @@ function renderWaypointMarkers() {
 
   if (state.planMap) {
     state.waypoints.forEach((wp, idx) => {
-      const icon = L.divIcon({
-        className: 'wp-marker-icon',
-        html: `<div class="wp-badge">${idx + 1}</div>`,
-        iconSize: [28, 28],
-        iconAnchor: [14, 14],
-      });
-      const marker = L.marker([wp.lat, wp.lng], { icon }).addTo(state.planMap);
-      state.waypointMarkers.push(marker);
+      if (state.mapEngine === 'maplibre') {
+        const badge = document.createElement('div');
+        badge.className = 'wp-badge';
+        badge.textContent = String(idx + 1);
+        const marker = new window.maplibregl.Marker({ element: badge })
+          .setLngLat([wp.lng, wp.lat])
+          .addTo(state.planMap);
+        state.waypointMarkers.push(marker);
+      } else {
+        const icon = L.divIcon({
+          className: 'wp-marker-icon',
+          html: `<div class="wp-badge">${idx + 1}</div>`,
+          iconSize: [28, 28],
+          iconAnchor: [14, 14],
+        });
+        const marker = L.marker([wp.lat, wp.lng], { icon }).addTo(state.planMap);
+        state.waypointMarkers.push(marker);
+      }
     });
   }
 
@@ -1203,13 +1795,55 @@ function renderWaypointMarkers() {
 
 function addWaypoint(pt) {
   hideError();
-  state.waypoints.push({ lat: pt.lat, lng: pt.lng, name: pt.name || '' });
+  const wp = { lat: pt.lat, lng: pt.lng, name: pt.name || '' };
+  state.waypoints.push(wp);
   invalidateCalculatedRoute();
   renderWaypointMarkers();
+  return wp;
+}
+
+async function addWaypointFromMapTap(pt) {
+  cancelDestinationAnnounce();
+  const wp = addWaypoint(pt);
+  const idx = state.waypoints.length - 1;
+  if (isStageActive()) return;
+
+  if (pt.name) {
+    state.routeLabel = pt.name;
+    announceDestination(pt.name);
+    return;
+  }
+
+  const ctrl = new AbortController();
+  state.reverseAbort = ctrl;
+  const timeoutId = setTimeout(() => ctrl.abort(), 1200);
+  let resolvedName = `Waypoint ${idx + 1}`;
+  try {
+    const url = `https://photon.komoot.io/reverse?lat=${pt.lat}&lon=${pt.lng}&limit=1`;
+    const resp = await fetch(url, { signal: ctrl.signal });
+    if (resp.ok) {
+      const data = await resp.json();
+      const feat = data.features?.[0];
+      if (feat) {
+        resolvedName = formatPhotonDestinationName(feat);
+      }
+    }
+  } catch {
+    // Offline or aborted reverse geocode falls back to Waypoint label.
+  } finally {
+    clearTimeout(timeoutId);
+    if (state.reverseAbort === ctrl) state.reverseAbort = null;
+  }
+
+  if (state.waypoints[idx] !== wp || isStageActive()) return;
+  wp.name = resolvedName;
+  state.routeLabel = resolvedName;
+  announceDestination(resolvedName);
 }
 
 function undoWaypoint() {
   if (state.waypoints.length === 0) return;
+  cancelDestinationAnnounce();
   state.waypoints.pop();
   invalidateCalculatedRoute();
   renderWaypointMarkers();
@@ -1247,7 +1881,7 @@ function renderSearchResults(features) {
     const coords = feat.geometry?.coordinates;
     if (!coords || coords.length < 2) continue;
     const props = feat.properties || {};
-    const name = props.name || props.street || props.city || 'Destination';
+    const name = formatPhotonDestinationName(feat);
     const sub = formatPhotonSubtitle(props);
 
     const li = document.createElement('li');
@@ -1256,7 +1890,7 @@ function renderSearchResults(features) {
 
     const titleEl = document.createElement('span');
     titleEl.className = 'search-result-name';
-    titleEl.textContent = name;
+    titleEl.textContent = props.name || props.street || props.city || name;
     li.appendChild(titleEl);
 
     if (sub) {
@@ -1267,6 +1901,7 @@ function renderSearchResults(features) {
     }
 
     li.addEventListener('click', () => {
+      cancelDestinationAnnounce();
       el.destInput.value = sub ? `${name}, ${sub}` : name;
       hideSearchResults();
       state.routeLabel = name;
@@ -1284,6 +1919,7 @@ function renderSearchResults(features) {
 
       renderWaypointMarkers();
       planWaypointsRoute(state.waypoints);
+      announceDestination(name);
     });
 
     el.searchResults.appendChild(li);
@@ -1388,11 +2024,43 @@ function clearRouteOverlays() {
   state.drivePolyline = null;
   for (const m of state.cornerMarkers) m.remove();
   state.cornerMarkers = [];
+
+  if (state.mapEngine === 'maplibre') {
+    const emptyGeo = { type: 'FeatureCollection', features: [] };
+    state.planMap?.getSource?.('rally-route')?.setData(emptyGeo);
+    state.planMap?.getSource?.('rally-corners')?.setData(emptyGeo);
+    state.driveMap?.getSource?.('rally-route')?.setData(emptyGeo);
+    state.driveMap?.getSource?.('rally-forward')?.setData(emptyGeo);
+  }
 }
 
 function renderRouteOnMaps(analysis) {
   clearRouteOverlays();
   if (!state.planMap || !state.driveMap) return;
+
+  if (state.mapEngine === 'maplibre') {
+    syncMapLibreOverlays(state.planMap, state.planEffectiveStyleId, false);
+    syncMapLibreOverlays(state.driveMap, state.driveEffectiveStyleId, true);
+
+    const pts = analysis.points || [];
+    if (pts.length >= 2) {
+      let minLng = Infinity;
+      let maxLng = -Infinity;
+      let minLat = Infinity;
+      let maxLat = -Infinity;
+      for (const p of pts) {
+        if (p.lng < minLng) minLng = p.lng;
+        if (p.lng > maxLng) maxLng = p.lng;
+        if (p.lat < minLat) minLat = p.lat;
+        if (p.lat > maxLat) maxLat = p.lat;
+      }
+      state.planMap.fitBounds(
+        [[minLng, minLat], [maxLng, maxLat]],
+        { padding: { top: 84, right: 24, bottom: 270, left: 24 }, maxZoom: 16, duration: 500 }
+      );
+    }
+    return;
+  }
 
   const latLngs = analysis.points.map((p) => [p.lat, p.lng]);
 
@@ -1510,6 +2178,7 @@ function clearGpsWait() {
 
 function waitForAccurateGpsThenCountdown() {
   if (!state.analysis) return;
+  cancelDestinationAnnounce();
   clearCountdownTimers();
   clearGpsWait();
   unlockSpeech();
@@ -1568,6 +2237,7 @@ function waitForAccurateGpsThenCountdown() {
 
 function runCountdownThenStart() {
   if (!state.analysis) return;
+  cancelDestinationAnnounce();
   clearCountdownTimers();
   clearGpsWait();
   if (isSpeechSupported()) {
@@ -1619,7 +2289,54 @@ function cancelCountdown() {
 }
 
 function setMapRotation(deg) {
+  if (state.mapEngine === 'maplibre') return;
   el.driveMapRotator.style.transform = `translate(-50%, -50%) rotate(${-deg}deg)`;
+}
+
+function stopFpsMonitor() {
+  if (state.fpsRafId !== null) {
+    cancelAnimationFrame(state.fpsRafId);
+    state.fpsRafId = null;
+  }
+  state.fpsFrames = 0;
+  state.fpsLastTs = 0;
+  state.fpsLowStreakSec = 0;
+}
+
+function startFpsMonitor() {
+  stopFpsMonitor();
+  if (state.mapEngine !== 'maplibre' || state.perfDowngraded) return;
+  state.fpsLastTs = performance.now();
+  const tick = (now) => {
+    if (!state.isDriving || state.mapEngine !== 'maplibre' || state.perfDowngraded) {
+      stopFpsMonitor();
+      return;
+    }
+    state.fpsFrames++;
+    const elapsed = now - state.fpsLastTs;
+    if (elapsed >= 1000) {
+      const fps = (state.fpsFrames * 1000) / elapsed;
+      state.fpsFrames = 0;
+      state.fpsLastTs = now;
+      if (fps < 24) {
+        state.fpsLowStreakSec++;
+        if (state.fpsLowStreakSec >= 5) {
+          state.perfDowngraded = true;
+          stopFpsMonitor();
+          refreshActiveMapStyles();
+          if (el.mapPerfNote) {
+            el.mapPerfNote.textContent = '3D buildings & glow paused (low FPS)';
+            el.mapPerfNote.classList.remove('hidden');
+          }
+          return;
+        }
+      } else {
+        state.fpsLowStreakSec = 0;
+      }
+    }
+    state.fpsRafId = requestAnimationFrame(tick);
+  };
+  state.fpsRafId = requestAnimationFrame(tick);
 }
 
 function resetRunStats() {
@@ -1677,12 +2394,24 @@ function enterTrackHud() {
   if (state.driveMap) {
     const startPt = pts[0];
     requestAnimationFrame(() => {
-      state.driveMap.invalidateSize();
-      state.driveMap.setView([startPt.lat, startPt.lng], state.lastDriveZoom, { animate: false });
+      resizeMap(state.driveMap);
+      if (state.mapEngine === 'maplibre') {
+        state.driveMap.jumpTo({
+          center: [startPt.lng, startPt.lat],
+          zoom: 17.5,
+          bearing: state.currentHeadingDeg,
+          pitch: state.settings.cameraTilt ?? 55,
+          padding: getDriveCameraPadding(),
+        });
+        syncMapLibreOverlays(state.driveMap, state.driveEffectiveStyleId, true);
+      } else {
+        state.driveMap.setView([startPt.lat, startPt.lng], state.lastDriveZoom, { animate: false });
+      }
     });
   }
 
   requestWakeLock();
+  startFpsMonitor();
 
   if (state.elapsedTimerId) clearInterval(state.elapsedTimerId);
   state.elapsedTimerId = setInterval(() => {
@@ -1751,6 +2480,7 @@ function enterTrackHud() {
 
 function stopDrive(targetTab = 'plan') {
   state.isDriving = false;
+  stopFpsMonitor();
   clearCountdownTimers();
   clearGpsWait();
   persistCurrentDriveLog();
@@ -2406,11 +3136,11 @@ function updateRunStats(info) {
 }
 
 function computeAdaptiveZoom(speedMps) {
-  const speedKmh = speedMps * 3.6;
-  if (speedKmh <= 40) return 17;
-  if (speedKmh >= 90) return 15;
-  const raw = 17 - ((speedKmh - 40) / 50) * 2;
-  return Math.round(raw * 4) / 4;
+  const speedKmh = (Number(speedMps) || 0) * 3.6;
+  if (speedKmh <= 40) return 17.5;
+  if (speedKmh >= 100) return 15.5;
+  const raw = 17.5 - ((speedKmh - 40) / 60) * 2.0;
+  return Math.round(raw * 20) / 20;
 }
 
 function handleCallerUpdate(info) {
@@ -2461,13 +3191,27 @@ function handleCallerUpdate(info) {
     setMapRotation(state.currentHeadingDeg);
 
     const targetZoom = computeAdaptiveZoom(displayedSpeedMps);
-    const now = Date.now();
-    if (Math.abs(targetZoom - state.lastDriveZoom) >= 0.25 && now - state.lastZoomAtMs > 900) {
-      state.lastDriveZoom = targetZoom;
-      state.lastZoomAtMs = now;
-      state.driveMap.setView([info.carPos.lat, info.carPos.lng], targetZoom, { animate: true });
+    if (state.mapEngine === 'maplibre') {
+      const fwdGeo = buildForwardGeoJson(state.analysis?.points, info.distAlongM);
+      state.driveMap.getSource?.('rally-forward')?.setData(fwdGeo);
+      state.driveMap.easeTo({
+        center: [info.carPos.lng, info.carPos.lat],
+        bearing: state.currentHeadingDeg,
+        pitch: state.settings.cameraTilt ?? 55,
+        zoom: targetZoom,
+        padding: getDriveCameraPadding(),
+        duration: 900,
+        easing: (t) => t,
+      });
     } else {
-      state.driveMap.panTo([info.carPos.lat, info.carPos.lng], { animate: false });
+      const now = Date.now();
+      if (Math.abs(targetZoom - state.lastDriveZoom) >= 0.25 && now - state.lastZoomAtMs > 900) {
+        state.lastDriveZoom = targetZoom;
+        state.lastZoomAtMs = now;
+        state.driveMap.setView([info.carPos.lat, info.carPos.lng], targetZoom, { animate: true });
+      } else {
+        state.driveMap.panTo([info.carPos.lat, info.carPos.lng], { animate: false });
+      }
     }
   }
 }
@@ -2588,6 +3332,37 @@ function bindEvents() {
   el.toggleDebugBtn.addEventListener('click', () => {
     const isHidden = el.debugPanel.classList.toggle('hidden');
     el.toggleDebugBtn.textContent = isHidden ? 'Show detected corners' : 'Hide detected corners';
+  });
+
+  el.autoDayNightToggle?.addEventListener('change', () => {
+    state.settings.autoDayNight = el.autoDayNightToggle.checked;
+    saveSettings();
+    refreshActiveMapStyles();
+  });
+
+  el.mirrorHudToggle?.addEventListener('change', () => {
+    state.settings.mirrorHudBlack = el.mirrorHudToggle.checked;
+    saveSettings();
+    refreshActiveMapStyles();
+  });
+
+  el.buildings3dToggle?.addEventListener('change', () => {
+    state.settings.buildings3d = el.buildings3dToggle.checked;
+    state.perfDowngraded = false;
+    el.mapPerfNote?.classList.add('hidden');
+    saveSettings();
+    refreshActiveMapStyles();
+  });
+
+  el.cameraTiltSlider?.addEventListener('input', () => {
+    const tilt = Math.max(30, Math.min(65, Number(el.cameraTiltSlider.value) || 55));
+    state.settings.cameraTilt = tilt;
+    if (el.cameraTiltVal) el.cameraTiltVal.textContent = `${tilt}\u00b0`;
+    updateSliderFill(el.cameraTiltSlider);
+    saveSettings();
+    if (state.mapEngine === 'maplibre' && state.driveMap) {
+      state.driveMap.easeTo({ pitch: tilt, duration: 250 });
+    }
   });
 
   el.oledModeToggle.addEventListener('change', () => {
@@ -2757,6 +3532,7 @@ function bootstrap() {
     },
   });
 
+  renderMapStylePicker();
   renderVoicePicker();
   syncSettingsUI();
   bindEvents();

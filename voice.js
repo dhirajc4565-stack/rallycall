@@ -932,3 +932,65 @@ export class VoiceEngine {
     }
   }
 }
+
+const STREET_POI_TYPES = new Set(['street', 'house', 'poi', 'amenity', 'building', 'address']);
+const PLACE_TYPES = new Set([
+  'city', 'town', 'village', 'municipality', 'county',
+  'state', 'country', 'district', 'locality', 'region',
+]);
+const POI_OSM_KEYS = new Set([
+  'highway', 'amenity', 'shop', 'tourism', 'leisure',
+  'building', 'historic', 'healthcare', 'office', 'craft', 'railway', 'aeroway',
+]);
+
+function sanitizePlacePart(value) {
+  if (!value) return '';
+  return String(value)
+    .split(',')[0]
+    .replace(/\b(district|tehsil|taluka)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Format a concise spoken/toast destination name from a Photon GeoJSON feature.
+ * Strips admin words (District/Tehsil/Taluka) and trailing comma clauses,
+ * appending the sanitized city for streets, POIs, and houses.
+ */
+export function formatPhotonDestinationName(feature) {
+  const props = feature?.properties || feature || {};
+  const rawName = props.name || props.street || props.city || props.town || props.village || '';
+  const baseName = sanitizePlacePart(rawName) || 'Destination';
+
+  const type = String(props.type || '').toLowerCase();
+  const osmKey = String(props.osm_key || '').toLowerCase();
+  const osmValue = String(props.osm_value || '').toLowerCase();
+  const isExplicitPlace =
+    PLACE_TYPES.has(type) ||
+    (osmKey === 'place' && !STREET_POI_TYPES.has(type) && !['house', 'building'].includes(osmValue));
+
+  const isStreetPoiOrHouse =
+    STREET_POI_TYPES.has(type) ||
+    (!isExplicitPlace && (POI_OSM_KEYS.has(osmKey) || Boolean(props.street || props.housenumber)));
+
+  if (isStreetPoiOrHouse) {
+    const city = sanitizePlacePart(props.city || props.town || props.village || '');
+    if (city && city.toLowerCase() !== baseName.toLowerCase()) {
+      return `${baseName}, ${city}`;
+    }
+  }
+  return baseName;
+}
+
+/**
+ * Pick the best speechSynthesis voice for destination names:
+ * prefer en-IN, else en-GB for UK voice packs or en-US for US voice packs.
+ */
+export function selectSpeechVoiceForName(voices = [], voiceId = '') {
+  if (!Array.isArray(voices) || voices.length === 0) return null;
+  const enIn = voices.find((v) => /^en[-_]in\b/i.test(v?.lang || ''));
+  if (enIn) return enIn;
+  const pack = VOICE_PACKS.find((p) => p.id === voiceId);
+  const preferPrefix = pack?.accent === 'UK' ? /^en[-_]gb\b/i : /^en[-_]us\b/i;
+  return voices.find((v) => preferPrefix.test(v?.lang || '')) || null;
+}

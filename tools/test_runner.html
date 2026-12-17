@@ -15,8 +15,20 @@
       getDefaultVoiceId,
       buildCallClipPlan,
       planClipSchedule,
+      formatPhotonDestinationName,
+      selectSpeechVoiceForName,
       VoiceEngine,
     } from '../voice.js';
+    import {
+      MAP_STYLES,
+      LIBERTY_VECTOR_URL,
+      AWS_TERRAIN_ATTRIBUTION,
+      makeStyle,
+      buildStyleById,
+      computeSunriseSunsetHours,
+      resolveAutoMapStyleId,
+      resolveEffectiveStyleId,
+    } from '../styles/make-style.js';
 
     const results = [];
     function assert(cond, msg) {
@@ -408,6 +420,111 @@
       assert(finished, 'Finish triggered');
       assert(fetched.every((k) => k.startsWith('af_heart/')), 'Only selected voice loaded');
       assert(fetched.some((k) => k.endsWith('.f') || k.endsWith('.c')), 'Whole phrase clips loaded');
+    });
+
+    await test('Photon destination NAME formatting (city, street, POI, house, admin strip)', () => {
+      const cityFeat = {
+        properties: { name: 'Nashik District, Maharashtra', type: 'city', osm_key: 'place', osm_value: 'city' },
+      };
+      assert(formatPhotonDestinationName(cityFeat) === 'Nashik', `city got: ${formatPhotonDestinationName(cityFeat)}`);
+
+      const talukaFeat = {
+        properties: { name: 'Haveli Taluka', type: 'town', osm_key: 'place', osm_value: 'town' },
+      };
+      assert(formatPhotonDestinationName(talukaFeat) === 'Haveli', `taluka got: ${formatPhotonDestinationName(talukaFeat)}`);
+
+      const tehsilFeat = {
+        properties: { name: 'Shirur Tehsil, Pune District', type: 'locality', osm_key: 'place', osm_value: 'locality' },
+      };
+      assert(formatPhotonDestinationName(tehsilFeat) === 'Shirur', `tehsil got: ${formatPhotonDestinationName(tehsilFeat)}`);
+
+      const streetFeat = {
+        properties: { name: 'Gandhi Road, Panchavati', type: 'street', osm_key: 'highway', city: 'Nashik District' },
+      };
+      assert(formatPhotonDestinationName(streetFeat) === 'Gandhi Road, Nashik', `street got: ${formatPhotonDestinationName(streetFeat)}`);
+
+      const poiFeat = {
+        properties: { name: 'Sula Vineyards', type: 'poi', osm_key: 'tourism', city: 'Nashik Taluka' },
+      };
+      assert(formatPhotonDestinationName(poiFeat) === 'Sula Vineyards, Nashik', `poi got: ${formatPhotonDestinationName(poiFeat)}`);
+
+      const houseFeat = {
+        properties: { name: '42', street: 'MG Road', type: 'house', osm_key: 'building', city: 'Pune District' },
+      };
+      assert(formatPhotonDestinationName(houseFeat) === '42, Pune', `house got: ${formatPhotonDestinationName(houseFeat)}`);
+
+      const sameCityPoi = {
+        properties: { name: 'Pune', type: 'poi', osm_key: 'tourism', city: 'Pune District' },
+      };
+      assert(formatPhotonDestinationName(sameCityPoi) === 'Pune', 'Do not duplicate identical city name');
+    });
+
+    await test('speechSynthesis voice picker prefers en-IN, then en-GB / en-US by accent', () => {
+      const voicesAll = [
+        { name: 'US Voice', lang: 'en-US' },
+        { name: 'UK Voice', lang: 'en-GB' },
+        { name: 'India Voice', lang: 'en-IN' },
+      ];
+      assert(selectSpeechVoiceForName(voicesAll, 'bf_emma').lang === 'en-IN', 'Prefer en-IN over UK');
+      assert(selectSpeechVoiceForName(voicesAll, 'am_adam').lang === 'en-IN', 'Prefer en-IN over US');
+
+      const voicesNoIndia = [
+        { name: 'US Voice', lang: 'en-US' },
+        { name: 'UK Voice', lang: 'en-GB' },
+      ];
+      assert(selectSpeechVoiceForName(voicesNoIndia, 'bf_emma').lang === 'en-GB', 'UK voice picks en-GB');
+      assert(selectSpeechVoiceForName(voicesNoIndia, 'bm_george').lang === 'en-GB', 'UK male picks en-GB');
+      assert(selectSpeechVoiceForName(voicesNoIndia, 'am_adam').lang === 'en-US', 'US voice picks en-US');
+      assert(selectSpeechVoiceForName(voicesNoIndia, 'af_heart').lang === 'en-US', 'US female picks en-US');
+      assert(selectSpeechVoiceForName([], 'bf_emma') === null, 'Empty voices returns null');
+    });
+
+    await test('Style factory: all 5 vector styles use verified Liberty source-layers & options', () => {
+      const VALID_SOURCE_LAYERS = new Set([
+        'park', 'landuse', 'landcover', 'waterway', 'water', 'aeroway',
+        'transportation', 'building', 'boundary', 'water_name', 'poi',
+        'transportation_name', 'aerodrome_label', 'place',
+      ]);
+      const vectorIds = ['gta', 'atlas', 'neon', 'hud', 'terrain'];
+      for (const id of vectorIds) {
+        const s = buildStyleById(id);
+        assert(s && s.version === 8, `${id} valid style v8`);
+        assert(s.sources.openmaptiles?.url === LIBERTY_VECTOR_URL, `${id} openmaptiles url`);
+        for (const layer of s.layers) {
+          if (layer['source-layer']) {
+            assert(VALID_SOURCE_LAYERS.has(layer['source-layer']), `${id} invalid source-layer ${layer['source-layer']}`);
+          }
+        }
+      }
+      const hud = buildStyleById('hud');
+      assert(!hud.layers.some((l) => l['source-layer'] === 'building'), 'HUD Black has no buildings');
+      assert(!hud.layers.some((l) => l.type === 'fill'), 'HUD Black has no fills');
+      const neon = buildStyleById('neon');
+      assert(neon.layers.some((l) => l.id.includes('glow')), 'Night Neon has road glow');
+      const neonNoGlow = buildStyleById('neon', { buildings3d: false, roadGlow: false });
+      assert(!neonNoGlow.layers.some((l) => l.id.includes('glow')), 'roadGlow override removes glow');
+      assert(!neonNoGlow.layers.some((l) => l.type === 'fill-extrusion'), 'buildings3d override removes 3D extrusions');
+      const terrain = buildStyleById('terrain');
+      assert(terrain.sources.aws_terrain?.encoding === 'terrarium', 'Terrain uses terrarium DEM');
+      assert(terrain.sources.aws_terrain?.attribution === AWS_TERRAIN_ATTRIBUTION, 'Terrain has verified attribution');
+      assert(buildStyleById('classic') === null, 'Classic uses Leaflet fallback');
+    });
+
+    await test('Auto day/night sunrise/sunset and Mirror HUD Black resolution', () => {
+      const noon = new Date(2026, 6, 15, 12, 30, 0);
+      const midnight = new Date(2026, 6, 15, 23, 30, 0);
+      const fallbackTimes = computeSunriseSunsetHours(null, noon);
+      assert(fallbackTimes.sunriseHour === 6.5 && fallbackTimes.sunsetHour === 18.5, 'No-GPS fallback 06:30..18:30');
+      assert(resolveAutoMapStyleId(noon, null) === 'atlas', 'Daytime picks Daylight Atlas');
+      assert(resolveAutoMapStyleId(midnight, null) === 'gta', 'Nighttime picks GTA Radar');
+
+      const nashikTimes = computeSunriseSunsetHours({ lat: 19.9975, lng: 73.7898 }, noon);
+      assert(nashikTimes.sunriseHour > 4 && nashikTimes.sunriseHour < 8, 'Nashik sunrise plausible');
+      assert(nashikTimes.sunsetHour > 17 && nashikTimes.sunsetHour < 20.5, 'Nashik sunset plausible');
+
+      assert(resolveEffectiveStyleId({ selectedStyle: 'neon', mirrorMode: true, mirrorHudBlack: true, forDriveHud: true }) === 'hud', 'Mirror HUD switches to hud');
+      assert(resolveEffectiveStyleId({ selectedStyle: 'neon', mirrorMode: false, mirrorHudBlack: true, forDriveHud: true }) === 'neon', 'Unmirrored restores neon');
+      assert(resolveEffectiveStyleId({ selectedStyle: 'classic', mirrorMode: true, mirrorHudBlack: true, forDriveHud: true }) === 'classic', 'Classic stays Leaflet classic');
     });
 
     document.getElementById('results').textContent = JSON.stringify({

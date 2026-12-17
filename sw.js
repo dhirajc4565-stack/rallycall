@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rallycall-v12';
+const CACHE_NAME = 'rallycall-v14';
 const APP_SHELL = [
   './',
   './index.html',
@@ -7,7 +7,14 @@ const APP_SHELL = [
   './corners.js',
   './caller.js',
   './voice.js',
+  './styles/make-style.js',
   './voices/manifest.json',
+  './img/map-styles/gta.webp',
+  './img/map-styles/atlas.webp',
+  './img/map-styles/neon.webp',
+  './img/map-styles/hud.webp',
+  './img/map-styles/terrain.webp',
+  './img/map-styles/classic.webp',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',

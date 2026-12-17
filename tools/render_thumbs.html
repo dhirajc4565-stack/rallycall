@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>MapLibre Style Renderer & Validator</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css" />
+  <style>
+    body { margin: 0; background: #000; color: #fff; font-family: sans-serif; }
+    #map { width: 640px; height: 400px; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
+</head>
+<body>
+  <div id="map"></div>
+  <pre id="report">Waiting...</pre>
+  <script type="module">
+    import { MAP_STYLES, makeStyle } from '../styles/make-style.js';
+
+    const NASHIK_CENTER = [73.7898, 19.9975];
+    const SAMPLE_ROUTE = {
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature',
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [73.7855, 19.9942],
+            [73.7878, 19.9964],
+            [73.7898, 19.9975],
+            [73.7924, 19.9990],
+            [73.7945, 20.0012],
+          ],
+        },
+      }],
+    };
+
+    const reportEl = document.getElementById('report');
+    const results = [];
+
+    function renderStyleThumb(entry) {
+      return new Promise((resolve) => {
+        const errors = [];
+        const styleObj = makeStyle(entry.palette, entry.options);
+        const container = document.getElementById('map');
+        container.innerHTML = '';
+
+        let map;
+        try {
+          map = new window.maplibregl.Map({
+            container,
+            style: styleObj,
+            center: NASHIK_CENTER,
+            zoom: 15.2,
+            pitch: 50,
+            bearing: 20,
+            attributionControl: false,
+            preserveDrawingBuffer: true,
+          });
+        } catch (err) {
+          resolve({ id: entry.id, ok: false, errors: [String(err)] });
+          return;
+        }
+
+        const timer = setTimeout(() => {
+          try { map.remove(); } catch {}
+          resolve({ id: entry.id, ok: false, errors: [...errors, 'Timeout waiting for idle'] });
+        }, 25000);
+
+        map.on('error', (e) => {
+          const msg = e?.error?.message || String(e?.error || 'MapLibre error');
+          errors.push(msg);
+        });
+
+        map.on('load', () => {
+          map.addSource('sample-route', { type: 'geojson', data: SAMPLE_ROUTE });
+          map.addLayer({
+            id: 'sample-route-casing',
+            type: 'line',
+            source: 'sample-route',
+            layout: { 'line-cap': 'round', 'line-join': 'round' },
+            paint: { 'line-color': entry.palette.routeCasing || '#ffffff', 'line-width': 9 },
+          });
+          map.addLayer({
+            id: 'sample-route-line',
+            type: 'line',
+            source: 'sample-route',
+            layout: { 'line-cap': 'round', 'line-join': 'round' },
+            paint: { 'line-color': entry.palette.route || '#ff5a00', 'line-width': entry.options.routeWidth || 6 },
+          });
+        });
+
+        map.once('idle', async () => {
+          clearTimeout(timer);
+          let dataUrl = '';
+          try {
+            dataUrl = map.getCanvas().toDataURL('image/webp', 0.8);
+          } catch (err) {
+            errors.push('toDataURL failed: ' + err.message);
+          }
+          try { map.remove(); } catch {}
+          resolve({ id: entry.id, ok: errors.length === 0, errors, dataUrl });
+        });
+      });
+    }
+
+    function renderClassicFallbackCanvas() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = 400;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#0e1624';
+      ctx.fillRect(0, 0, 640, 400);
+      ctx.fillStyle = '#15314d';
+      ctx.beginPath();
+      ctx.ellipse(150, 290, 140, 65, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#1a3627';
+      ctx.fillRect(420, 40, 180, 140);
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 5;
+      for (let i = 0; i <= 6; i++) {
+        ctx.beginPath();
+        ctx.moveTo(0, i * 75);
+        ctx.lineTo(640, i * 75 - 40);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(i * 110, 0);
+        ctx.lineTo(i * 110 + 35, 400);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 13;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(110, 350);
+      ctx.quadraticCurveTo(290, 240, 340, 190);
+      ctx.quadraticCurveTo(400, 130, 520, 65);
+      ctx.stroke();
+      ctx.strokeStyle = '#ff5a00';
+      ctx.lineWidth = 8;
+      ctx.stroke();
+      return canvas.toDataURL('image/webp', 0.8);
+    }
+
+    (async () => {
+      for (const entry of MAP_STYLES) {
+        const res = entry.isClassic
+          ? { id: 'classic', ok: true, errors: [], dataUrl: renderClassicFallbackCanvas() }
+          : await renderStyleThumb(entry);
+        let posted = false;
+        if (res.dataUrl && res.dataUrl.startsWith('data:image/webp')) {
+          try {
+            const resp = await fetch('/__save_thumb', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: res.id, dataUrl: res.dataUrl }),
+            });
+            posted = resp.ok;
+          } catch {}
+        }
+        results.push({ id: res.id, ok: res.ok, posted, errors: res.errors, bytesApprox: Math.round((res.dataUrl?.length || 0) * 0.75) });
+      }
+      try {
+        await fetch('/__report', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(results),
+        });
+      } catch {}
+      reportEl.textContent = JSON.stringify({ done: true, results }, null, 2);
+      document.title = 'THUMBS_DONE';
+    })();
+  </script>
+</body>
+</html>
