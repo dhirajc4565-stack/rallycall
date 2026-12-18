@@ -2509,3 +2509,26 @@ body.oled-mode .countdown-overlay {
   font-weight: 800;
   color: #ffffff;
 }
+
+/* Stage F: Legal Link & Credits */
+.link-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.credits-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: #d1d5db;
+}
+
+.credits-list strong {
+  color: #ffffff;
+}

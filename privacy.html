@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#060911" />
+  <title>RallyCall — Privacy Policy</title>
+  <link rel="stylesheet" href="./style.css" />
+  <style>
+    body { overflow-y: auto; }
+    .privacy-wrap {
+      max-width: 680px;
+      margin: 0 auto;
+      padding: 28px 18px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .privacy-card {
+      border-radius: 18px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .privacy-card h1 { margin: 0; font-size: 1.5rem; }
+    .privacy-card h2 { margin: 8px 0 2px; font-size: 1.02rem; color: #f3f4f6; }
+    .privacy-card p, .privacy-card li {
+      margin: 0;
+      font-size: 0.94rem;
+      line-height: 1.55;
+      color: #d1d5db;
+    }
+    .privacy-card ul {
+      margin: 0;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .privacy-back {
+      align-self: flex-start;
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <main class="privacy-wrap">
+    <a href="./index.html" class="btn btn-secondary-pill privacy-back">&larr; Back to RallyCall</a>
+    <section class="privacy-card smoked-glass">
+      <h1>Privacy Policy</h1>
+      <p>RallyCall is designed to work on your device with minimal data sent over the network.</p>
+      <h2>Location &amp; GPS</h2>
+      <ul>
+        <li>Your GPS location is used only on your device to calculate speed, match your position along the route, and speak co-driver calls.</li>
+        <li>Saved times, route settings, and optional exported drive logs are stored locally in your browser (<code>localStorage</code>) and are never uploaded to RallyCall.</li>
+      </ul>
+      <h2>Network Requests</h2>
+      <ul>
+        <li>Map tiles, fonts, and terrain shading are requested from <strong>OpenFreeMap</strong> (and AWS Terrain Tiles when Terrain mode is chosen).</li>
+        <li>Destination searches go to <strong>Photon (Komoot)</strong> and driving routes are requested from <strong>OSRM</strong> using the coordinates you select.</li>
+        <li>When you use Voice Search, microphone audio is handled by your browser's built-in speech recognition service.</li>
+        <li>Co-driver callouts are generated from voice files hosted directly with the app and play locally on your device.</li>
+      </ul>
+      <h2>No Accounts, No Ads</h2>
+      <p>RallyCall has no user accounts, no analytics trackers, no ads, and nothing is ever sold.</p>
+    </section>
+  </main>
+</body>
+</html>

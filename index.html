@@ -388,6 +388,18 @@
               <button id="show-tutorial-btn" class="btn-secondary-pill" type="button">Show tutorial again</button>
             </div>
             <div class="setting-row">
+              <span>Privacy Policy</span>
+              <a href="./privacy.html" class="btn-secondary-pill link-pill">Privacy</a>
+            </div>
+            <div class="setting-row">
+              <span>Open-Source Credits</span>
+              <button id="credits-btn" class="btn-secondary-pill" type="button">Credits</button>
+            </div>
+            <div class="setting-row">
+              <span>Safety Notice</span>
+              <button id="safety-notice-btn" class="btn-secondary-pill" type="button">View notice</button>
+            </div>
+            <div class="setting-row">
               <span>App Version</span>
               <span id="app-version-label" class="version-label">v1.6.0</span>
             </div>
@@ -737,6 +749,29 @@
         <footer class="modal-footer modal-footer-split">
           <button id="tut-back-btn" class="btn btn-secondary-pill" type="button">Back</button>
           <button id="tut-next-btn" class="btn btn-primary" type="button">Next</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- CREDITS MODAL -->
+    <div id="credits-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="credits-title">
+      <div class="modal-card smoked-glass">
+        <header class="modal-header">
+          <h2 id="credits-title">Credits</h2>
+        </header>
+        <div class="modal-body">
+          <ul class="credits-list">
+            <li><strong>OpenStreetMap contributors</strong> — map data (&copy; OpenStreetMap)</li>
+            <li><strong>OpenFreeMap</strong> — vector tile hosting &amp; Liberty base schema</li>
+            <li><strong>OpenMapTiles</strong> — vector tile schema</li>
+            <li><strong>OSRM</strong> — open-source routing engine</li>
+            <li><strong>Photon (Komoot)</strong> — geocoding &amp; reverse search</li>
+            <li><strong>MapLibre</strong> — WebGL vector map renderer</li>
+            <li><strong>Kokoro-82M (Apache-2.0)</strong> — offline neural co-driver voices</li>
+          </ul>
+        </div>
+        <footer class="modal-footer">
+          <button id="credits-close-btn" class="btn btn-primary" type="button">Close</button>
         </footer>
       </div>
     </div>

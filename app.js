@@ -309,6 +309,10 @@ const el = {
   disclaimerModal: document.getElementById('disclaimer-modal'),
   disclaimerAccept: document.getElementById('disclaimer-accept'),
   showTutorialBtn: document.getElementById('show-tutorial-btn'),
+  creditsBtn: document.getElementById('credits-btn'),
+  safetyNoticeBtn: document.getElementById('safety-notice-btn'),
+  creditsModal: document.getElementById('credits-modal'),
+  creditsCloseBtn: document.getElementById('credits-close-btn'),
   tutorialModal: document.getElementById('tutorial-modal'),
   tutStepLabel: document.getElementById('tut-step-label'),
   tutProgressFill: document.getElementById('tut-progress-fill'),
@@ -3831,6 +3835,9 @@ function bindEvents() {
   el.testVoiceBtn?.addEventListener('click', () => testVoice());
   el.exportLogBtn?.addEventListener('click', exportLatestDriveLog);
   el.showTutorialBtn?.addEventListener('click', () => openTutorial(0));
+  el.creditsBtn?.addEventListener('click', () => el.creditsModal?.classList.remove('hidden'));
+  el.creditsCloseBtn?.addEventListener('click', () => el.creditsModal?.classList.add('hidden'));
+  el.safetyNoticeBtn?.addEventListener('click', () => el.disclaimerModal?.classList.remove('hidden'));
   el.tutSkipBtn?.addEventListener('click', () => closeTutorial(true));
   el.tutBackBtn?.addEventListener('click', () => {
     if (tutorialStepIndex > 0) {
