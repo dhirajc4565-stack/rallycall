@@ -250,6 +250,24 @@
               <span>DISPLAY &amp; HUD</span>
             </div>
             <div class="setting-row">
+              <span>HUD layout</span>
+              <div id="hud-layout-seg" class="seg-control" role="group" aria-label="HUD layout">
+                <button type="button" class="seg-btn active" data-hud-layout="map">Map HUD</button>
+                <button type="button" class="seg-btn" data-hud-layout="windscreen">Windscreen HUD</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <label for="auto-windscreen-mirror-toggle">Auto-switch to Windscreen HUD when Mirror is on</label>
+              <input id="auto-windscreen-mirror-toggle" type="checkbox" class="toggle" checked />
+            </div>
+            <div class="setting-row">
+              <label for="hud-brightness-slider">HUD brightness</label>
+              <div class="volume-control">
+                <input id="hud-brightness-slider" class="rally-range" type="range" min="30" max="100" step="5" value="100" />
+                <span id="hud-brightness-val" class="volume-val">100%</span>
+              </div>
+            </div>
+            <div class="setting-row">
               <label for="oled-mode-toggle">OLED Track Mode</label>
               <input id="oled-mode-toggle" type="checkbox" class="toggle" />
             </div>
@@ -530,6 +548,30 @@
             <span>STOP</span>
           </button>
         </section>
+      </div>
+
+      <!-- WINDSCREEN HUD (PURE BLACK REFLECTION / FOCUS MODE) -->
+      <div id="windscreen-hud" class="windscreen-hud hidden" aria-label="Windscreen HUD">
+        <div class="ws-top">
+          <div class="ws-primary">
+            <div id="ws-main-tile" class="ws-main-tile sev-blue" aria-hidden="true"></div>
+            <strong id="ws-main-dist" class="ws-main-dist">0 m</strong>
+          </div>
+          <div class="ws-secondary">
+            <div id="ws-next-group" class="ws-next-group sev-blue">
+              <div id="ws-next-tile" class="ws-next-tile" aria-hidden="true"></div>
+              <span id="ws-next-dist" class="ws-next-dist">&mdash;</span>
+            </div>
+            <button id="ws-stop-btn" class="ws-stop-btn" type="button" aria-label="Stop stage">&times;</button>
+          </div>
+        </div>
+        <div class="ws-preview-wrap">
+          <svg id="ws-route-svg" class="ws-route-svg" viewBox="0 0 240 200" aria-hidden="true"></svg>
+        </div>
+        <div class="ws-bottom">
+          <strong id="ws-timer" class="ws-timer">00:00</strong>
+          <span id="ws-speed" class="ws-speed">0 km/h</span>
+        </div>
       </div>
     </main>
 

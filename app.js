@@ -29,6 +29,7 @@ import {
   buildStyleById,
   resolveEffectiveStyleId,
   buildSegmentedRouteFeatures,
+  buildHeadingUpRouteSvgPaths,
 } from './styles/make-style.js';
 
 const APP_VERSION = 'v1.6.0 (build 20261217.3)';
@@ -60,6 +61,9 @@ const DEFAULT_SETTINGS = {
   leadSeconds: 6,
   oledMode: false,
   mirrorMode: false,
+  hudLayout: 'map',
+  autoWindscreenMirror: true,
+  hudBrightness: 100,
   mapStyle: 'gta',
   routeColorMode: 'difficulty',
   autoDayNight: false,
@@ -248,6 +252,20 @@ const el = {
   finishCancelBtn: document.getElementById('finish-cancel-btn'),
   finishSaveBtn: document.getElementById('finish-save-btn'),
   oledModeToggle: document.getElementById('oled-mode-toggle'),
+  hudLayoutButtons: Array.from(document.querySelectorAll('#hud-layout-seg .seg-btn')),
+  autoWindscreenMirrorToggle: document.getElementById('auto-windscreen-mirror-toggle'),
+  hudBrightnessSlider: document.getElementById('hud-brightness-slider'),
+  hudBrightnessVal: document.getElementById('hud-brightness-val'),
+  windscreenHud: document.getElementById('windscreen-hud'),
+  wsMainTile: document.getElementById('ws-main-tile'),
+  wsMainDist: document.getElementById('ws-main-dist'),
+  wsNextGroup: document.getElementById('ws-next-group'),
+  wsNextTile: document.getElementById('ws-next-tile'),
+  wsNextDist: document.getElementById('ws-next-dist'),
+  wsRouteSvg: document.getElementById('ws-route-svg'),
+  wsTimer: document.getElementById('ws-timer'),
+  wsSpeed: document.getElementById('ws-speed'),
+  wsStopBtn: document.getElementById('ws-stop-btn'),
   mirrorModeToggle: document.getElementById('mirror-mode-toggle'),
   unitsButtons: Array.from(document.querySelectorAll('#units-seg .seg-btn')),
   voiceCalloutsToggle: document.getElementById('voice-callouts-toggle'),
@@ -306,6 +324,10 @@ function loadSettings() {
       : DEFAULT_SETTINGS.voiceVolume;
     const mapStyle = STYLE_BY_ID[parsed.mapStyle] ? parsed.mapStyle : DEFAULT_SETTINGS.mapStyle;
     const routeColorMode = parsed.routeColorMode === 'orange' ? 'orange' : 'difficulty';
+    const hudLayout = parsed.hudLayout === 'windscreen' ? 'windscreen' : 'map';
+    const hudBrightness = parsed.hudBrightness !== undefined
+      ? Math.max(30, Math.min(100, Number(parsed.hudBrightness) || 100))
+      : 100;
     const cameraTilt = parsed.cameraTilt !== undefined
       ? Math.max(30, Math.min(65, Number(parsed.cameraTilt) || 55))
       : DEFAULT_SETTINGS.cameraTilt;
@@ -317,6 +339,8 @@ function loadSettings() {
       voiceVolume,
       mapStyle,
       routeColorMode,
+      hudLayout,
+      hudBrightness,
       cameraTilt,
       cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds, ...(parsed.cornerSpeeds || {}) },
     };
@@ -559,6 +583,24 @@ function applyOledMode() {
   document.body.classList.toggle('oled-mode', Boolean(state.settings.oledMode));
 }
 
+function isWindscreenHudActive() {
+  return (
+    state.settings.hudLayout === 'windscreen' ||
+    (Boolean(state.settings.mirrorMode) && state.settings.autoWindscreenMirror !== false)
+  );
+}
+
+function applyHudLayoutAndBrightness() {
+  const wsActive = isWindscreenHudActive();
+  el.windscreenHud?.classList.toggle('hidden', !wsActive);
+  document.querySelector('.drive-map-viewport')?.classList.toggle('hidden', wsActive);
+  document.querySelector('.hud-overlay')?.classList.toggle('hidden', wsActive);
+  const brightPct = Math.max(30, Math.min(100, Number(state.settings.hudBrightness ?? 100)));
+  if (el.driveScreen) {
+    el.driveScreen.style.filter = brightPct < 100 ? `brightness(${(brightPct / 100).toFixed(2)})` : '';
+  }
+}
+
 function applyMirrorMode() {
   const mirrored = Boolean(state.settings.mirrorMode);
   el.driveScreen.classList.toggle('mirrored', mirrored);
@@ -566,6 +608,7 @@ function applyMirrorMode() {
   el.hudMirrorBtn.classList.toggle('active', mirrored);
   el.hudMirrorBtn.setAttribute('aria-pressed', String(mirrored));
   el.mirrorModeToggle.checked = mirrored;
+  applyHudLayoutAndBrightness();
   if (state.planMap && state.driveMap) {
     refreshActiveMapStyles();
   }
@@ -582,6 +625,21 @@ function updateSliderFill(inputEl) {
 function syncSettingsUI() {
   el.oledModeToggle.checked = Boolean(state.settings.oledMode);
   el.mirrorModeToggle.checked = Boolean(state.settings.mirrorMode);
+  const activeLayout = state.settings.hudLayout === 'windscreen' ? 'windscreen' : 'map';
+  for (const btn of el.hudLayoutButtons || []) {
+    btn.classList.toggle('active', btn.dataset.hudLayout === activeLayout);
+  }
+  if (el.autoWindscreenMirrorToggle) {
+    el.autoWindscreenMirrorToggle.checked = state.settings.autoWindscreenMirror !== false;
+  }
+  const brightPct = Math.max(30, Math.min(100, Number(state.settings.hudBrightness ?? 100)));
+  if (el.hudBrightnessSlider) {
+    el.hudBrightnessSlider.value = String(brightPct);
+    updateSliderFill(el.hudBrightnessSlider);
+  }
+  if (el.hudBrightnessVal) {
+    el.hudBrightnessVal.textContent = `${brightPct}%`;
+  }
   el.voiceCalloutsToggle.checked = state.settings.voiceEnabled !== false;
   if (el.showCallTextToggle) {
     el.showCallTextToggle.checked = state.settings.showCallText !== false;
@@ -2659,6 +2717,8 @@ function enterTrackHud() {
   setMapRotation(state.currentHeadingDeg);
 
   el.elapsedTime.textContent = '00:00';
+  if (el.wsTimer) el.wsTimer.textContent = '00:00';
+  if (el.wsSpeed) el.wsSpeed.textContent = state.settings.units === 'imperial' ? '0 mph' : '0 km/h';
   const initDist = formatDistanceParts(0, state.settings.units);
   el.distanceDriven.textContent = initDist.value;
   el.distanceUnit.textContent = initDist.unit;
@@ -2699,7 +2759,9 @@ function enterTrackHud() {
   if (state.elapsedTimerId) clearInterval(state.elapsedTimerId);
   state.elapsedTimerId = setInterval(() => {
     if (state.isDriving && !state.hasFinished) {
-      el.elapsedTime.textContent = formatElapsed(Date.now() - state.driveStartMs);
+      const formatted = formatElapsed(Date.now() - state.driveStartMs);
+      el.elapsedTime.textContent = formatted;
+      if (el.wsTimer) el.wsTimer.textContent = formatted;
     }
   }, 1000);
 
@@ -3417,6 +3479,56 @@ function renderCallRibbon(paceNotes, distAlongM) {
   el.callRibbon.classList.toggle('hidden', chips.length === 0);
 }
 
+function renderWindscreenHud(first, second, info, spd) {
+  if (!el.windscreenHud || !isWindscreenHudActive()) return;
+
+  const p1 = getCallPresentation(first);
+  if (el.wsMainTile) {
+    el.wsMainTile.className = `ws-main-tile ${p1.sevClass}`;
+    el.wsMainTile.innerHTML = `${buildArrowSvg(p1.arrowType, 44)}<span class="ws-sev-num">${p1.tileLabel}</span>`;
+  }
+  if (el.wsMainDist) {
+    const d1 = Math.max(0, (first?.entryDist || 0) - info.distAlongM);
+    el.wsMainDist.textContent = formatCallMeters(d1, state.settings.units);
+  }
+
+  if (second) {
+    const p2 = getCallPresentation(second);
+    el.wsNextGroup?.classList.remove('hidden');
+    if (el.wsNextGroup) el.wsNextGroup.className = `ws-next-group ${p2.sevClass}`;
+    if (el.wsNextTile) {
+      el.wsNextTile.innerHTML = `${buildArrowSvg(p2.arrowType, 22)}<span>${p2.tileLabel}</span>`;
+    }
+    if (el.wsNextDist) {
+      const d2 = Math.max(0, second.entryDist - info.distAlongM);
+      el.wsNextDist.textContent = formatCallMeters(d2, state.settings.units);
+    }
+  } else {
+    el.wsNextGroup?.classList.add('hidden');
+  }
+
+  if (el.wsSpeed && spd) {
+    el.wsSpeed.textContent = `${spd.value} ${spd.unit}`;
+  }
+
+  if (el.wsRouteSvg && state.analysis?.points) {
+    const paths = buildHeadingUpRouteSvgPaths(
+      state.analysis.points,
+      state.analysis.corners,
+      info.carPos,
+      state.currentHeadingDeg,
+      info.distAlongM,
+      600,
+      state.settings.routeColorMode === 'orange' ? 'orange' : 'difficulty'
+    );
+    const svgParts = paths.map(
+      (seg) => `<path d="${seg.d}" stroke="${seg.color}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`
+    );
+    svgParts.push('<polygon points="120,173 113,189 120,185 127,189" fill="#ffffff"/>');
+    el.wsRouteSvg.innerHTML = svgParts.join('');
+  }
+}
+
 function computeRouteHeading(distAlongM, fallbackPos) {
   const pts = state.analysis?.points || [];
   if (pts.length >= 2) {
@@ -3507,6 +3619,8 @@ function handleCallerUpdate(info) {
   const spd = formatSpeed(displayedSpeedMps, state.settings.units);
   el.currentSpeed.textContent = String(spd.value);
   el.speedUnit.textContent = spd.unit;
+
+  renderWindscreenHud(first, second, info, spd);
 
   const distParts = formatDistanceParts(info.distAlongM, state.settings.units);
   el.distanceDriven.textContent = distParts.value;
@@ -3719,6 +3833,31 @@ function bindEvents() {
       state.driveMap.easeTo({ pitch: tilt, duration: 250 });
     }
   });
+
+  for (const btn of el.hudLayoutButtons || []) {
+    btn.addEventListener('click', () => {
+      state.settings.hudLayout = btn.dataset.hudLayout === 'windscreen' ? 'windscreen' : 'map';
+      saveSettings();
+      syncSettingsUI();
+    });
+  }
+
+  el.autoWindscreenMirrorToggle?.addEventListener('change', () => {
+    state.settings.autoWindscreenMirror = el.autoWindscreenMirrorToggle.checked;
+    saveSettings();
+    applyHudLayoutAndBrightness();
+  });
+
+  el.hudBrightnessSlider?.addEventListener('input', () => {
+    const pct = Math.max(30, Math.min(100, Number(el.hudBrightnessSlider.value) || 100));
+    state.settings.hudBrightness = pct;
+    if (el.hudBrightnessVal) el.hudBrightnessVal.textContent = `${pct}%`;
+    updateSliderFill(el.hudBrightnessSlider);
+    applyHudLayoutAndBrightness();
+    saveSettings();
+  });
+
+  el.wsStopBtn?.addEventListener('click', () => stopDrive('plan'));
 
   el.oledModeToggle.addEventListener('change', () => {
     state.settings.oledMode = el.oledModeToggle.checked;

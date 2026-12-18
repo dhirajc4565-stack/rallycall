@@ -30,6 +30,7 @@
       resolveAutoMapStyleId,
       resolveEffectiveStyleId,
       buildSegmentedRouteFeatures,
+      buildHeadingUpRouteSvgPaths,
     } from '../styles/make-style.js';
 
     const results = [];
@@ -557,6 +558,18 @@
 
       const orangeSegs = buildSegmentedRouteFeatures(pts, corners, { mode: 'orange', fallbackColor: '#ff5a00' });
       assert(orangeSegs.length === 1 && orangeSegs[0].properties.color === '#ff5a00', 'Orange mode single #ff5a00 line');
+    });
+
+    await test('Stage D: Windscreen 600m heading-up SVG path projection', () => {
+      const pts = Array.from({ length: 80 }, (_, i) => ({
+        lat: 19.99 + (i * 10) / 111320,
+        lng: 73.79,
+        dist: i * 10,
+      }));
+      const corners = [{ severity: 2, entryDist: 120, exitDist: 180 }];
+      const paths = buildHeadingUpRouteSvgPaths(pts, corners, pts[0], 0, 0, 600, 'difficulty');
+      assert(paths.length >= 3, `Expected difficulty-split heading-up segments, got ${paths.length}`);
+      assert(paths.some((p) => p.color === DIFFICULTY_COLORS.hard), 'Includes sev 2 orange segment');
     });
 
     document.getElementById('results').textContent = JSON.stringify({

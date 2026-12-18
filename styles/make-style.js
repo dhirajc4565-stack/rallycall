@@ -934,3 +934,89 @@ export function buildSegmentedRouteFeatures(points, corners = [], options = {}) 
 
   return features;
 }
+
+/**
+ * Project the next windowM (default 600 m) of the route into heading-up SVG paths
+ * centered near the lower third of a 240x200 viewBox, colored by difficulty.
+ */
+export function buildHeadingUpRouteSvgPaths(points, corners = [], anchorPos, headingDeg = 0, distAlongM = 0, windowM = 600, colorMode = 'difficulty') {
+  if (!points || points.length < 2) return [];
+  const endDist = distAlongM + windowM;
+  const sliced = [];
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (p.dist >= distAlongM && p.dist <= endDist) {
+      sliced.push(p);
+    } else if (p.dist > endDist && sliced.length > 0) {
+      sliced.push(p);
+      break;
+    }
+  }
+  if (sliced.length < 2) return [];
+
+  const origin = anchorPos || sliced[0];
+  const mPerDegLat = 111320;
+  const cosLat = Math.cos((origin.lat * Math.PI) / 180);
+  const rad = (headingDeg * Math.PI) / 180;
+  const cosH = Math.cos(rad);
+  const sinH = Math.sin(rad);
+
+  const localPts = sliced.map((p) => {
+    const dx = (p.lng - origin.lng) * mPerDegLat * cosLat;
+    const dy = (p.lat - origin.lat) * mPerDegLat;
+    return {
+      x: dx * cosH - dy * sinH,
+      y: dx * sinH + dy * cosH,
+      dist: p.dist,
+    };
+  });
+
+  let maxSpan = 120;
+  for (const pt of localPts) {
+    maxSpan = Math.max(maxSpan, Math.abs(pt.x) * 1.8, Math.abs(pt.y));
+  }
+  const scale = 158 / maxSpan;
+  const originX = 120;
+  const originY = 180;
+
+  const projected = localPts.map((pt) => ({
+    sx: originX + pt.x * scale,
+    sy: originY - pt.y * scale,
+    dist: pt.dist,
+  }));
+
+  const segColor = (midDist) => {
+    if (colorMode !== 'difficulty') return '#ff5a00';
+    let best = DIFFICULTY_COLORS.straight;
+    let bestR = 0;
+    for (const c of corners) {
+      if (midDist >= c.entryDist && midDist <= c.exitDist + 20) {
+        const col = getCornerDifficultyColor(c);
+        const r = DIFFICULTY_RANK[col] ?? 0;
+        if (r > bestR) {
+          bestR = r;
+          best = col;
+        }
+      }
+    }
+    return best;
+  };
+
+  const paths = [];
+  let curColor = null;
+  let curD = '';
+  for (let i = 0; i < projected.length - 1; i++) {
+    const a = projected[i];
+    const b = projected[i + 1];
+    const col = segColor((a.dist + b.dist) * 0.5);
+    if (col !== curColor) {
+      if (curD) paths.push({ color: curColor, d: curD });
+      curColor = col;
+      curD = `M${a.sx.toFixed(1)},${a.sy.toFixed(1)} L${b.sx.toFixed(1)},${b.sy.toFixed(1)}`;
+    } else {
+      curD += ` L${b.sx.toFixed(1)},${b.sy.toFixed(1)}`;
+    }
+  }
+  if (curD) paths.push({ color: curColor, d: curD });
+  return paths;
+}
