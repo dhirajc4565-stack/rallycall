@@ -2255,3 +2255,38 @@ body.oled-mode .countdown-overlay {
   border-radius: 50%;
   display: inline-block;
 }
+
+/* Stage C: Call Text Ribbon */
+.call-ribbon {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.call-ribbon-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(18, 22, 31, 0.84);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--sev-color);
+  color: var(--sev-color);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+
+@media (max-height: 640px) {
+  .pacenote-card { padding: 8px 12px; gap: 6px; }
+  .turn-tile { width: 54px; height: 54px; }
+  .pacenote-dist { font-size: 1.85rem; }
+  .next-pill { padding: 6px 10px; }
+  .call-ribbon-chip { padding: 3px 8px; font-size: 0.7rem; }
+}

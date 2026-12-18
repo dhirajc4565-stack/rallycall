@@ -54,6 +54,7 @@ const DEFAULT_SETTINGS = {
   voiceLang: 'en-IN',
   speechRate: 1.05,
   voiceEnabled: true,
+  showCallText: true,
   callStyle: 'rally',
   units: 'metric',
   leadSeconds: 6,
@@ -214,6 +215,7 @@ const el = {
   afterCornerChip: document.getElementById('after-corner-chip'),
   afterCallText: document.getElementById('after-call-text'),
   afterCallDist: document.getElementById('after-call-distance'),
+  callRibbon: document.getElementById('call-ribbon'),
   routeRailFill: document.getElementById('route-rail-fill'),
   routeRailDot: document.getElementById('route-rail-dot'),
   driveMapRotator: document.getElementById('drive-map-rotator'),
@@ -249,6 +251,7 @@ const el = {
   mirrorModeToggle: document.getElementById('mirror-mode-toggle'),
   unitsButtons: Array.from(document.querySelectorAll('#units-seg .seg-btn')),
   voiceCalloutsToggle: document.getElementById('voice-callouts-toggle'),
+  showCallTextToggle: document.getElementById('show-call-text-toggle'),
   timingButtons: Array.from(document.querySelectorAll('#timing-seg .seg-btn')),
   voiceStyleButtons: Array.from(document.querySelectorAll('#voice-style-seg .seg-btn')),
   voicePickerGrid: document.getElementById('voice-picker-grid'),
@@ -580,6 +583,9 @@ function syncSettingsUI() {
   el.oledModeToggle.checked = Boolean(state.settings.oledMode);
   el.mirrorModeToggle.checked = Boolean(state.settings.mirrorMode);
   el.voiceCalloutsToggle.checked = state.settings.voiceEnabled !== false;
+  if (el.showCallTextToggle) {
+    el.showCallTextToggle.checked = state.settings.showCallText !== false;
+  }
   const activeRouteColor = state.settings.routeColorMode === 'orange' ? 'orange' : 'difficulty';
   for (const btn of el.routeColorButtons || []) {
     btn.classList.toggle('active', btn.dataset.routeColor === activeRouteColor);
@@ -3363,6 +3369,54 @@ function renderAfterCallCard(call, distAlongM) {
   el.afterCallDist.textContent = formatCallMeters(distM, state.settings.units);
 }
 
+function buildUpcomingCallChips(paceNotes, distAlongM) {
+  const chips = [];
+  for (const note of paceNotes || []) {
+    if (chips.length >= 3) break;
+    if (note.type === 'corner' && note.corner) {
+      if (note.corner.exitDist + 5 >= distAlongM) {
+        const fmt = formatCornerCall(note.corner, state.settings.callStyle);
+        chips.push({ label: fmt.shortText, sevClass: getSeverityColorClass({ corner: note.corner }) });
+      }
+      const linked = note.linkedCorners || (note.linkedCorner ? [note.linkedCorner] : []);
+      for (const lc of linked) {
+        if (chips.length >= 3) break;
+        if (lc.exitDist + 5 >= distAlongM) {
+          const fmt = formatCornerCall(lc, state.settings.callStyle);
+          chips.push({ label: fmt.shortText, sevClass: getSeverityColorClass({ corner: lc }) });
+        }
+      }
+      const gapMatch = /\u00b7\s*(\d+)\s*$/.exec(note.shortText || '');
+      if (gapMatch && chips.length < 3 && note.exitDist + 5 >= distAlongM) {
+        chips.push({ label: gapMatch[1], sevClass: 'sev-blue' });
+      }
+    } else if (note.type === 'straight' && note.exitDist - 25 >= distAlongM) {
+      chips.push({ label: note.shortText, sevClass: 'sev-blue' });
+    } else if (note.type === 'finish' && note.exitDist >= distAlongM) {
+      chips.push({ label: 'FINISH', sevClass: 'sev-blue' });
+    }
+  }
+  return chips.slice(0, 3);
+}
+
+function renderCallRibbon(paceNotes, distAlongM) {
+  if (!el.callRibbon) return;
+  if (state.settings.showCallText === false) {
+    el.callRibbon.classList.add('hidden');
+    el.callRibbon.innerHTML = '';
+    return;
+  }
+  const chips = buildUpcomingCallChips(paceNotes, distAlongM);
+  el.callRibbon.innerHTML = '';
+  for (const ch of chips) {
+    const span = document.createElement('span');
+    span.className = `call-ribbon-chip ${ch.sevClass}`;
+    span.textContent = ch.label;
+    el.callRibbon.appendChild(span);
+  }
+  el.callRibbon.classList.toggle('hidden', chips.length === 0);
+}
+
 function computeRouteHeading(distAlongM, fallbackPos) {
   const pts = state.analysis?.points || [];
   if (pts.length >= 2) {
@@ -3440,6 +3494,7 @@ function handleCallerUpdate(info) {
   const { first, second } = getUpcomingTwoCalls(state.paceNotes, info.distAlongM);
   renderMainCornerCard(first, info.distAlongM);
   renderAfterCallCard(second, info.distAlongM);
+  renderCallRibbon(state.paceNotes, info.distAlongM);
 
   const totalDist = Math.max(1, state.analysis?.totalDistanceM || 1);
   const railPct = Math.max(0, Math.min(100, (info.distAlongM / totalDist) * 100));
@@ -3705,6 +3760,12 @@ function bindEvents() {
         window.speechSynthesis.cancel();
       }
     }
+  });
+
+  el.showCallTextToggle?.addEventListener('change', () => {
+    state.settings.showCallText = el.showCallTextToggle.checked;
+    saveSettings();
+    renderCallRibbon(state.paceNotes, state.caller?.currentDistM || 0);
   });
 
   for (const btn of el.timingButtons) {

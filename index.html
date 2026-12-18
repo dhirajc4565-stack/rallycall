@@ -279,6 +279,10 @@
               <input id="voice-callouts-toggle" type="checkbox" class="toggle" />
             </div>
             <div class="setting-row">
+              <label for="show-call-text-toggle">Show call text</label>
+              <input id="show-call-text-toggle" type="checkbox" class="toggle" checked />
+            </div>
+            <div class="setting-row">
               <span>Callout Timing</span>
               <div id="timing-seg" class="seg-control" role="group" aria-label="Callout Timing">
                 <button type="button" class="seg-btn" data-lead="8">Early</button>
@@ -483,6 +487,8 @@
           <span id="after-call-text" class="next-pill-title">&mdash;</span>
           <span id="after-call-distance" class="next-pill-dist">&mdash;</span>
         </section>
+
+        <div id="call-ribbon" class="call-ribbon hidden" aria-label="Upcoming calls"></div>
 
         <div class="hud-middle">
           <!-- Left-edge vertical progress rail -->
