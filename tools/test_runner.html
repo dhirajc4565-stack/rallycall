@@ -23,11 +23,13 @@
       MAP_STYLES,
       LIBERTY_VECTOR_URL,
       AWS_TERRAIN_ATTRIBUTION,
+      DIFFICULTY_COLORS,
       makeStyle,
       buildStyleById,
       computeSunriseSunsetHours,
       resolveAutoMapStyleId,
       resolveEffectiveStyleId,
+      buildSegmentedRouteFeatures,
     } from '../styles/make-style.js';
 
     const results = [];
@@ -525,6 +527,36 @@
       assert(resolveEffectiveStyleId({ selectedStyle: 'neon', mirrorMode: true, mirrorHudBlack: true, forDriveHud: true }) === 'hud', 'Mirror HUD switches to hud');
       assert(resolveEffectiveStyleId({ selectedStyle: 'neon', mirrorMode: false, mirrorHudBlack: true, forDriveHud: true }) === 'neon', 'Unmirrored restores neon');
       assert(resolveEffectiveStyleId({ selectedStyle: 'classic', mirrorMode: true, mirrorHudBlack: true, forDriveHud: true }) === 'classic', 'Classic stays Leaflet classic');
+    });
+
+    await test('Stage B: Difficulty route colors entry..exit+20m & 500m HUD window', () => {
+      const pts = Array.from({ length: 121 }, (_, i) => ({
+        lat: 19.99 + (i * 10) / 111320,
+        lng: 73.79,
+        dist: i * 10,
+      }));
+      const corners = [
+        { severity: 'hairpin', entryDist: 100, exitDist: 140 },
+        { severity: 2, entryDist: 250, exitDist: 290 },
+        { severity: 4, entryDist: 400, exitDist: 440 },
+        { severity: 6, entryDist: 700, exitDist: 740 },
+      ];
+      const planSegs = buildSegmentedRouteFeatures(pts, corners, { mode: 'difficulty' });
+      const colors = planSegs.map((f) => f.properties.color);
+      assert(colors.includes(DIFFICULTY_COLORS.extreme), 'Hairpin/1 red #ff3b30');
+      assert(colors.includes(DIFFICULTY_COLORS.hard), 'Sev 2 orange #ff9500');
+      assert(colors.includes(DIFFICULTY_COLORS.medium), 'Sev 3-4 yellow #ffd60a');
+      assert(colors.includes(DIFFICULTY_COLORS.easy), 'Sev 5-6 green #34c759');
+      assert(colors.includes(DIFFICULTY_COLORS.straight), 'Straight blue #4aa3ff');
+      const hpSeg = planSegs.find((f) => f.properties.color === DIFFICULTY_COLORS.extreme);
+      assert(hpSeg.geometry.coordinates.length >= 6, 'Hairpin spans entry..exit+20m (60m)');
+
+      const hudSegs = buildSegmentedRouteFeatures(pts, corners, { mode: 'difficulty', windowStartM: 0, windowLenM: 500 });
+      assert(hudSegs.some((f) => f.properties.color === DIFFICULTY_COLORS.neutral), 'Beyond 500m is neutral grey');
+      assert(hudSegs[hudSegs.length - 1].properties.color === DIFFICULTY_COLORS.neutral, 'Corner at 700m muted in HUD window');
+
+      const orangeSegs = buildSegmentedRouteFeatures(pts, corners, { mode: 'orange', fallbackColor: '#ff5a00' });
+      assert(orangeSegs.length === 1 && orangeSegs[0].properties.color === '#ff5a00', 'Orange mode single #ff5a00 line');
     });
 
     document.getElementById('results').textContent = JSON.stringify({

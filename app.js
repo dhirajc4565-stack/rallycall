@@ -28,6 +28,7 @@ import {
   AWS_TERRAIN_ATTRIBUTION,
   buildStyleById,
   resolveEffectiveStyleId,
+  buildSegmentedRouteFeatures,
 } from './styles/make-style.js';
 
 const APP_VERSION = 'v1.6.0 (build 20261217.3)';
@@ -59,6 +60,7 @@ const DEFAULT_SETTINGS = {
   oledMode: false,
   mirrorMode: false,
   mapStyle: 'gta',
+  routeColorMode: 'difficulty',
   autoDayNight: false,
   mirrorHudBlack: true,
   buildings3d: true,
@@ -127,6 +129,7 @@ const state = {
   prevCarPos: null,
   lastDriveZoom: 16.5,
   lastZoomAtMs: 0,
+  lastRouteColorDistM: -100,
   lastCallKey: null,
   runStats: {
     topSpeedMps: 0,
@@ -217,6 +220,8 @@ const el = {
   driveAttrib: document.getElementById('drive-attrib'),
   mapStyleStrip: document.getElementById('map-style-strip'),
   mapPerfNote: document.getElementById('map-perf-note'),
+  difficultyLegend: document.getElementById('difficulty-legend'),
+  routeColorButtons: Array.from(document.querySelectorAll('#route-color-seg .seg-btn')),
   autoDayNightToggle: document.getElementById('auto-daynight-toggle'),
   mirrorHudToggle: document.getElementById('mirror-hud-toggle'),
   buildings3dToggle: document.getElementById('buildings-3d-toggle'),
@@ -297,6 +302,7 @@ function loadSettings() {
       ? Math.max(0, Math.min(1, Number(parsed.voiceVolume)))
       : DEFAULT_SETTINGS.voiceVolume;
     const mapStyle = STYLE_BY_ID[parsed.mapStyle] ? parsed.mapStyle : DEFAULT_SETTINGS.mapStyle;
+    const routeColorMode = parsed.routeColorMode === 'orange' ? 'orange' : 'difficulty';
     const cameraTilt = parsed.cameraTilt !== undefined
       ? Math.max(30, Math.min(65, Number(parsed.cameraTilt) || 55))
       : DEFAULT_SETTINGS.cameraTilt;
@@ -307,6 +313,7 @@ function loadSettings() {
       voiceStyle,
       voiceVolume,
       mapStyle,
+      routeColorMode,
       cameraTilt,
       cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds, ...(parsed.cornerSpeeds || {}) },
     };
@@ -573,6 +580,11 @@ function syncSettingsUI() {
   el.oledModeToggle.checked = Boolean(state.settings.oledMode);
   el.mirrorModeToggle.checked = Boolean(state.settings.mirrorMode);
   el.voiceCalloutsToggle.checked = state.settings.voiceEnabled !== false;
+  const activeRouteColor = state.settings.routeColorMode === 'orange' ? 'orange' : 'difficulty';
+  for (const btn of el.routeColorButtons || []) {
+    btn.classList.toggle('active', btn.dataset.routeColor === activeRouteColor);
+  }
+  el.difficultyLegend?.classList.toggle('hidden', activeRouteColor !== 'difficulty');
   if (el.autoDayNightToggle) {
     el.autoDayNightToggle.checked = Boolean(state.settings.autoDayNight);
   }
@@ -1609,19 +1621,17 @@ function destroyMaps() {
   state.lastDriveStyleSig = '';
 }
 
-function buildRouteGeoJson(points) {
-  if (!points || points.length < 2) {
-    return { type: 'FeatureCollection', features: [] };
-  }
+function buildRouteGeoJson(points, corners, styleId, isDrive, distAlongM = 0) {
+  const palette = STYLE_BY_ID[styleId]?.palette || STYLE_BY_ID.gta.palette;
+  const features = buildSegmentedRouteFeatures(points, corners || [], {
+    mode: state.settings.routeColorMode === 'orange' ? 'orange' : 'difficulty',
+    fallbackColor: palette.route || '#ff5a00',
+    windowStartM: isDrive ? distAlongM : null,
+    windowLenM: 500,
+  });
   return {
     type: 'FeatureCollection',
-    features: [{
-      type: 'Feature',
-      geometry: {
-        type: 'LineString',
-        coordinates: points.map((p) => [p.lng, p.lat]),
-      },
-    }],
+    features,
   };
 }
 
@@ -1666,7 +1676,8 @@ function syncMapLibreOverlays(map, styleId, isDrive) {
   const entry = STYLE_BY_ID[styleId] || STYLE_BY_ID.gta;
   const palette = entry.palette || STYLE_BY_ID.gta.palette;
   const opts = entry.options || {};
-  const routeGeo = buildRouteGeoJson(state.analysis?.points);
+  const distAlong = state.caller?.currentDistM || 0;
+  const routeGeo = buildRouteGeoJson(state.analysis?.points, state.analysis?.corners, styleId, isDrive, distAlong);
 
   if (!map.getSource('rally-route')) {
     map.addSource('rally-route', { type: 'geojson', data: routeGeo });
@@ -1682,10 +1693,10 @@ function syncMapLibreOverlays(map, styleId, isDrive) {
       source: 'rally-route',
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': palette.routeGlow || palette.route || '#ff5a00',
+        'line-color': ['coalesce', ['get', 'color'], palette.routeGlow || palette.route || '#ff5a00'],
         'line-width': 14,
         'line-blur': 8,
-        'line-opacity': 0.45,
+        'line-opacity': 0.35,
       },
     });
   }
@@ -1696,7 +1707,7 @@ function syncMapLibreOverlays(map, styleId, isDrive) {
       source: 'rally-route',
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': palette.routeCasing || '#ffffff',
+        'line-color': '#ffffff',
         'line-width': opts.minimalRoads ? 10 : 9,
       },
     });
@@ -1708,7 +1719,7 @@ function syncMapLibreOverlays(map, styleId, isDrive) {
       source: 'rally-route',
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': palette.route || '#ff5a00',
+        'line-color': ['coalesce', ['get', 'color'], palette.route || '#ff5a00'],
         'line-width': opts.routeWidth || 6,
       },
     });
@@ -2311,30 +2322,46 @@ function renderRouteOnMaps(analysis) {
   }
 
   const latLngs = analysis.points.map((p) => [p.lat, p.lng]);
+  const planSegs = buildSegmentedRouteFeatures(analysis.points, analysis.corners, {
+    mode: state.settings.routeColorMode === 'orange' ? 'orange' : 'difficulty',
+    fallbackColor: '#ff5a00',
+  });
 
   state.planOutlinePolyline = L.polyline(latLngs, {
-    color: '#000000',
-    opacity: 0.78,
+    color: '#ffffff',
+    opacity: 0.92,
     weight: 9,
   }).addTo(state.planMap);
 
-  state.planPolyline = L.polyline(latLngs, {
-    color: '#ff6a00',
-    opacity: 1,
-    weight: 6,
-  }).addTo(state.planMap);
+  state.planPolyline = L.featureGroup(
+    planSegs.map((f) =>
+      L.polyline(
+        f.geometry.coordinates.map(([lng, lat]) => [lat, lng]),
+        { color: f.properties.color || '#ff5a00', opacity: 1, weight: 6 }
+      )
+    )
+  ).addTo(state.planMap);
 
   state.driveOutlinePolyline = L.polyline(latLngs, {
-    color: '#000000',
-    opacity: 0.82,
+    color: '#ffffff',
+    opacity: 0.92,
     weight: 9,
   }).addTo(state.driveMap);
 
-  state.drivePolyline = L.polyline(latLngs, {
-    color: '#ff6a00',
-    opacity: 1,
-    weight: 6,
-  }).addTo(state.driveMap);
+  const driveSegs = buildSegmentedRouteFeatures(analysis.points, analysis.corners, {
+    mode: state.settings.routeColorMode === 'orange' ? 'orange' : 'difficulty',
+    fallbackColor: '#ff5a00',
+    windowStartM: 0,
+    windowLenM: 500,
+  });
+  state.drivePolyline = L.featureGroup(
+    driveSegs.map((f) =>
+      L.polyline(
+        f.geometry.coordinates.map(([lng, lat]) => [lat, lng]),
+        { color: f.properties.color || '#ff5a00', opacity: 1, weight: 6 }
+      )
+    )
+  ).addTo(state.driveMap);
 
   state.planMap.fitBounds(state.planPolyline.getBounds(), {
     paddingTopLeft: [24, 84],
@@ -2618,6 +2645,7 @@ function enterTrackHud() {
   state.lastCallKey = null;
   state.lastDriveZoom = 16.5;
   state.lastZoomAtMs = 0;
+  state.lastRouteColorDistM = -100;
   resetRunStats();
 
   const pts = state.analysis.points;
@@ -3443,6 +3471,17 @@ function handleCallerUpdate(info) {
     if (state.mapEngine === 'maplibre') {
       const fwdGeo = buildForwardGeoJson(state.analysis?.points, info.distAlongM);
       state.driveMap.getSource?.('rally-forward')?.setData(fwdGeo);
+      if (Math.abs(info.distAlongM - state.lastRouteColorDistM) >= 15) {
+        state.lastRouteColorDistM = info.distAlongM;
+        const routeGeo = buildRouteGeoJson(
+          state.analysis?.points,
+          state.analysis?.corners,
+          state.driveEffectiveStyleId,
+          true,
+          info.distAlongM
+        );
+        state.driveMap.getSource?.('rally-route')?.setData(routeGeo);
+      }
       state.driveMap.easeTo({
         center: [info.carPos.lng, info.carPos.lat],
         bearing: state.currentHeadingDeg,
@@ -3583,6 +3622,17 @@ function bindEvents() {
     const isHidden = el.debugPanel.classList.toggle('hidden');
     el.toggleDebugBtn.textContent = isHidden ? 'Show detected corners' : 'Hide detected corners';
   });
+
+  for (const btn of el.routeColorButtons || []) {
+    btn.addEventListener('click', () => {
+      state.settings.routeColorMode = btn.dataset.routeColor === 'orange' ? 'orange' : 'difficulty';
+      saveSettings();
+      syncSettingsUI();
+      if (state.analysis) {
+        renderRouteOnMaps(state.analysis);
+      }
+    });
+  }
 
   el.autoDayNightToggle?.addEventListener('change', () => {
     state.settings.autoDayNight = el.autoDayNightToggle.checked;

@@ -133,6 +133,15 @@
             </div>
           </div>
 
+          <div id="difficulty-legend" class="difficulty-legend" aria-label="Route difficulty colors">
+            <span class="legend-text">Easy</span>
+            <span class="legend-dot" style="background:#34c759" title="Corners 5-6"></span>
+            <span class="legend-dot" style="background:#ffd60a" title="Corners 3-4"></span>
+            <span class="legend-dot" style="background:#ff9500" title="Corner 2"></span>
+            <span class="legend-dot" style="background:#ff3b30" title="Corner 1 / Hairpin"></span>
+            <span class="legend-text">Hard</span>
+          </div>
+
           <div id="debug-wrap" class="debug-wrap hidden">
             <button id="toggle-debug-btn" class="btn-link" type="button">
               Show detected corners
@@ -207,6 +216,13 @@
             </div>
             <div id="map-style-strip" class="map-style-strip" role="radiogroup" aria-label="Map style"></div>
             <span id="map-perf-note" class="map-perf-note hidden"></span>
+            <div class="setting-row">
+              <span>Route color</span>
+              <div id="route-color-seg" class="seg-control" role="group" aria-label="Route color">
+                <button type="button" class="seg-btn active" data-route-color="difficulty">Difficulty</button>
+                <button type="button" class="seg-btn" data-route-color="orange">Orange</button>
+              </div>
+            </div>
             <div class="setting-row">
               <label for="auto-daynight-toggle">Auto day/night</label>
               <input id="auto-daynight-toggle" type="checkbox" class="toggle" />

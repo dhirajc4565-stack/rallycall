@@ -831,3 +831,106 @@ export function resolveEffectiveStyleId({
   }
   return validBase;
 }
+
+export const DIFFICULTY_COLORS = {
+  straight: '#4aa3ff',
+  easy: '#34c759',
+  medium: '#ffd60a',
+  hard: '#ff9500',
+  extreme: '#ff3b30',
+  neutral: '#6b7280',
+};
+
+const DIFFICULTY_RANK = {
+  [DIFFICULTY_COLORS.straight]: 0,
+  [DIFFICULTY_COLORS.easy]: 1,
+  [DIFFICULTY_COLORS.medium]: 2,
+  [DIFFICULTY_COLORS.hard]: 3,
+  [DIFFICULTY_COLORS.extreme]: 4,
+};
+
+/**
+ * Map a detected corner to its Stage B difficulty hex color.
+ */
+export function getCornerDifficultyColor(corner) {
+  if (!corner) return DIFFICULTY_COLORS.straight;
+  if (corner.isJunction || corner.severity === 'junction') return DIFFICULTY_COLORS.medium;
+  if (corner.severity === 'hairpin' || corner.severity === 1) return DIFFICULTY_COLORS.extreme;
+  if (corner.severity === 2) return DIFFICULTY_COLORS.hard;
+  if (corner.severity === 3 || corner.severity === 4) return DIFFICULTY_COLORS.medium;
+  if (corner.severity === 5 || corner.severity === 6) return DIFFICULTY_COLORS.easy;
+  return DIFFICULTY_COLORS.straight;
+}
+
+/**
+ * Slice resampled route points into color-tagged LineString GeoJSON features.
+ * Each corner extends from entryDist to exitDist + 20 m. If maxWindowM is set,
+ * segments outside [windowStartM, windowStartM + maxWindowM] are neutral grey.
+ */
+export function buildSegmentedRouteFeatures(points, corners = [], options = {}) {
+  if (!points || points.length < 2) return [];
+  const {
+    mode = 'difficulty',
+    fallbackColor = '#ff5a00',
+    windowStartM = null,
+    windowLenM = 500,
+    neutralColor = DIFFICULTY_COLORS.neutral,
+  } = options;
+
+  const hasWindow = Number.isFinite(windowStartM);
+  const windowEndM = hasWindow ? windowStartM + windowLenM : Infinity;
+
+  const resolveEdgeColor = (midDist) => {
+    if (hasWindow && (midDist < windowStartM || midDist > windowEndM)) {
+      return neutralColor;
+    }
+    if (mode !== 'difficulty') return fallbackColor;
+    let bestColor = DIFFICULTY_COLORS.straight;
+    let bestRank = 0;
+    for (const c of corners) {
+      if (midDist >= c.entryDist && midDist <= c.exitDist + 20) {
+        const col = getCornerDifficultyColor(c);
+        const r = DIFFICULTY_RANK[col] ?? 0;
+        if (r > bestRank) {
+          bestRank = r;
+          bestColor = col;
+        }
+      }
+    }
+    return bestColor;
+  };
+
+  const features = [];
+  let curColor = null;
+  let curCoords = [];
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const midDist = ((p0.dist ?? 0) + (p1.dist ?? 0)) * 0.5;
+    const edgeColor = resolveEdgeColor(midDist);
+
+    if (edgeColor !== curColor) {
+      if (curCoords.length >= 2) {
+        features.push({
+          type: 'Feature',
+          properties: { color: curColor },
+          geometry: { type: 'LineString', coordinates: curCoords },
+        });
+      }
+      curColor = edgeColor;
+      curCoords = [[p0.lng, p0.lat], [p1.lng, p1.lat]];
+    } else {
+      curCoords.push([p1.lng, p1.lat]);
+    }
+  }
+  if (curCoords.length >= 2) {
+    features.push({
+      type: 'Feature',
+      properties: { color: curColor },
+      geometry: { type: 'LineString', coordinates: curCoords },
+    });
+  }
+
+  return features;
+}
