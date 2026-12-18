@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <title>MapLibre Style Renderer & Validator</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css" />
+  <link rel="stylesheet" href="../vendor/maplibre-gl/maplibre-gl.css" />
   <style>
     body { margin: 0; background: #000; color: #fff; font-family: sans-serif; }
     #map { width: 640px; height: 400px; }
   </style>
-  <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
+  <script src="../vendor/maplibre-gl/maplibre-gl.js"></script>
 </head>
 <body>
   <div id="map"></div>
@@ -42,7 +42,7 @@
         const errors = [];
         const styleObj = makeStyle(entry.palette, entry.options);
         const container = document.getElementById('map');
-        container.innerHTML = '';
+        container.replaceChildren();
 
         let map;
         try {

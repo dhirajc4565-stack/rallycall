@@ -4,66 +4,75 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#060911" />
-  <title>RallyCall — Privacy Policy</title>
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';"
+  />
+  <title>RallyCall — Privacy Policy, Terms &amp; Safety</title>
+  <link rel="stylesheet" href="./vendor/fonts/plus-jakarta-sans.css" />
   <link rel="stylesheet" href="./style.css" />
-  <style>
-    body { overflow-y: auto; }
-    .privacy-wrap {
-      max-width: 680px;
-      margin: 0 auto;
-      padding: 28px 18px 48px;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-    .privacy-card {
-      border-radius: 18px;
-      padding: 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-    .privacy-card h1 { margin: 0; font-size: 1.5rem; }
-    .privacy-card h2 { margin: 8px 0 2px; font-size: 1.02rem; color: #f3f4f6; }
-    .privacy-card p, .privacy-card li {
-      margin: 0;
-      font-size: 0.94rem;
-      line-height: 1.55;
-      color: #d1d5db;
-    }
-    .privacy-card ul {
-      margin: 0;
-      padding-left: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .privacy-back {
-      align-self: flex-start;
-      text-decoration: none;
-    }
-  </style>
+  <link rel="stylesheet" href="./legal.css" />
 </head>
 <body>
   <main class="privacy-wrap">
     <a href="./index.html" class="btn btn-secondary-pill privacy-back">&larr; Back to RallyCall</a>
-    <section class="privacy-card smoked-glass">
+
+    <section class="privacy-card smoked-glass" id="privacy">
       <h1>Privacy Policy</h1>
-      <p>RallyCall is designed to work on your device with minimal data sent over the network.</p>
-      <h2>Location &amp; GPS</h2>
+      <p>
+        RallyCall is a static client-side web application. It has <strong>no backend server, no user accounts, no analytics, no ads, and nothing is ever sold</strong>.
+      </p>
+
+      <h2>Location &amp; Local Storage</h2>
       <ul>
-        <li>Your GPS location is used only on your device to calculate speed, match your position along the route, and speak co-driver calls.</li>
-        <li>Saved times, route settings, and optional exported drive logs are stored locally in your browser (<code>localStorage</code>) and are never uploaded to RallyCall.</li>
+        <li>
+          <strong>On-device GPS:</strong> Location is requested only when you tap Location (GPS), <em>Start from here</em>, or <em>Start Stage</em>. Your coordinates stay on your device to match route corners, calculate speed, and trigger voice pace notes.
+        </li>
+        <li>
+          <strong>Local storage only:</strong> Preferences, saved stage times, and the last 3 optional drive telemetry logs are stored locally in your browser (<code>localStorage</code>). Drive logs are exported only when you confirm downloading a local JSON file, and you can delete all drive logs anytime in Settings.
+        </li>
       </ul>
-      <h2>Network Requests</h2>
+
+      <h2>External Requests Sent by the App</h2>
       <ul>
-        <li>Map tiles, fonts, and terrain shading are requested from <strong>OpenFreeMap</strong> (and AWS Terrain Tiles when Terrain mode is chosen).</li>
-        <li>Destination searches go to <strong>Photon (Komoot)</strong> and driving routes are requested from <strong>OSRM</strong> using the coordinates you select.</li>
-        <li>When you use Voice Search, microphone audio is handled by your browser's built-in speech recognition service.</li>
-        <li>Co-driver callouts are generated from voice files hosted directly with the app and play locally on your device.</li>
+        <li>
+          <strong>OpenFreeMap (<code>tiles.openfreemap.org</code>):</strong> Requested to load vector map tiles, sprites, and map label glyphs for MapLibre styles.
+        </li>
+        <li>
+          <strong>AWS Terrain Tiles (<code>s3.amazonaws.com/elevation-tiles-prod</code>):</strong> Requested only if you select the optional Terrain map style for elevation shading.
+        </li>
+        <li>
+          <strong>OpenStreetMap Raster Tiles (<code>tile.openstreetmap.org</code>):</strong> Requested only if you select Classic mode or when WebGL falls back to Leaflet.
+        </li>
+        <li>
+          <strong>Photon by Komoot (<code>photon.komoot.io</code>):</strong> Receives your search text (minimum 3 characters), map center coordinates, or tapped waypoint coordinates for forward/reverse place lookup.
+        </li>
+        <li>
+          <strong>OSRM Demo Server (<code>router.project-osrm.org</code>):</strong> Receives your selected waypoint coordinates (and current position during off-route rerouting) to compute the driving route polyline.
+        </li>
+        <li>
+          <strong>Browser Speech Recognition &amp; Synthesis:</strong> When you tap the microphone for Voice Search, your audio is processed by your browser vendor's speech recognition service. Co-driver pace notes normally play locally from the voice audio files hosted with the app (offline), with device speech synthesis only as a fallback.
+        </li>
       </ul>
-      <h2>No Accounts, No Ads</h2>
-      <p>RallyCall has no user accounts, no analytics trackers, no ads, and nothing is ever sold.</p>
+    </section>
+
+    <section class="privacy-card smoked-glass" id="terms">
+      <h2>Terms of Use</h2>
+      <ul>
+        <li>RallyCall is provided free of charge, <strong>"AS IS"</strong>, without warranties or uptime guarantees.</li>
+        <li>Map rendering, search, and routing depend on third-party community services (OpenStreetMap contributors, OpenFreeMap, Photon, OSRM) on a best-effort basis and may be rate-limited or unavailable at any time.</li>
+        <li>Automated bulk scraping, bypassing client rate limits, or selling access to community demo servers is prohibited.</li>
+      </ul>
+    </section>
+
+    <section class="privacy-card smoked-glass" id="safety">
+      <h2>Safety Notice</h2>
+      <div class="legal-safety-callout">
+        <p>
+          <strong>For passengers and fun only.</strong> The driver must never look at, hold, or touch the phone while driving. RallyCall provides <strong>no guarantee of road conditions, surface grip, hazards, speed limits, or route accuracy</strong>. Always obey traffic laws and road signage.
+        </p>
+      </div>
     </section>
   </main>
 </body>

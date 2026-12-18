@@ -2532,3 +2532,61 @@ body.oled-mode .countdown-overlay {
 .credits-list strong {
   color: #ffffff;
 }
+
+.credits-list a {
+  color: #93c5fd;
+}
+
+.legend-dot-green {
+  background: #34c759;
+}
+
+.legend-dot-yellow {
+  background: #ffd60a;
+}
+
+.legend-dot-orange {
+  background: #ff9500;
+}
+
+.legend-dot-red {
+  background: #ff3b30;
+}
+
+.setting-row-first {
+  border-top: none;
+  padding-top: 0;
+}
+
+.telemetry-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.telemetry-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-delete-pill-sm {
+  border-radius: 999px;
+  min-height: 36px;
+  padding: 6px 14px;
+  background: var(--del-bg);
+  border: 1px solid var(--del-red);
+  color: var(--del-red);
+  font-family: var(--font);
+  font-weight: 700;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.telemetry-warn {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.35;
+  color: var(--muted);
+}

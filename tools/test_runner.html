@@ -32,6 +32,7 @@
       buildSegmentedRouteFeatures,
       buildHeadingUpRouteSvgPaths,
     } from '../styles/make-style.js';
+    import { createServiceFetcher } from '../api-guard.js';
 
     const results = [];
     function assert(cond, msg) {
@@ -570,6 +571,40 @@
       const paths = buildHeadingUpRouteSvgPaths(pts, corners, pts[0], 0, 0, 600, 'difficulty');
       assert(paths.length >= 3, `Expected difficulty-split heading-up segments, got ${paths.length}`);
       assert(paths.some((p) => p.color === DIFFICULTY_COLORS.hard), 'Includes sev 2 orange segment');
+    });
+
+    await test('Security: API rate limit (1 req/s), 10-min TTL cache, and friendly 429 error', async () => {
+      let fakeNow = 10000;
+      let calls = 0;
+      const fetcher = createServiceFetcher({
+        serviceName: 'Photon search',
+        minIntervalMs: 1000,
+        cacheTtlMs: 10 * 60 * 1000,
+        nowFn: () => fakeNow,
+        fetchFn: async (url) => {
+          calls++;
+          if (url.includes('rate_limit')) {
+            return { ok: false, status: 429, json: async () => ({}) };
+          }
+          return { ok: true, status: 200, json: async () => ({ features: [{ name: 'Pune' }], url }) };
+        },
+      });
+      const r1 = await fetcher.fetchJson('https://photon.komoot.io/api/?q=pune', { cacheKey: 'pune' });
+      assert(r1.cached === false && calls === 1, 'First call hits network');
+      const r2 = await fetcher.fetchJson('https://photon.komoot.io/api/?q=pune', { cacheKey: 'pune' });
+      assert(r2.cached === true && calls === 1, 'Repeat query within 10 min hits cache');
+      fakeNow += 11 * 60 * 1000;
+      const r3 = await fetcher.fetchJson('https://photon.komoot.io/api/?q=pune', { cacheKey: 'pune' });
+      assert(r3.cached === false && calls === 2, 'Expired cache re-fetches');
+
+      let rateErr = '';
+      try {
+        fakeNow += 1200;
+        await fetcher.fetchJson('https://photon.komoot.io/api/?q=rate_limit', { cacheKey: 'rl' });
+      } catch (e) {
+        rateErr = e.message;
+      }
+      assert(rateErr.includes('rate-limited'), `Expected friendly 429 error, got ${rateErr}`);
     });
 
     document.getElementById('results').textContent = JSON.stringify({

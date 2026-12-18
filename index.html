@@ -4,39 +4,23 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#060911" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob: https://tiles.openfreemap.org https://tile.openstreetmap.org https://s3.amazonaws.com/elevation-tiles-prod/; connect-src 'self' https://tiles.openfreemap.org https://router.project-osrm.org https://photon.komoot.io https://s3.amazonaws.com/elevation-tiles-prod/; media-src 'self' blob:; worker-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none';"
+  />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>RallyCall — Virtual Rally Co-Driver</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    rel="stylesheet"
-    href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
-  />
-  <link
-    rel="stylesheet"
-    href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css"
-    crossorigin=""
-  />
-  <link
-    rel="stylesheet"
-    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-    crossorigin=""
-  />
+  <link rel="stylesheet" href="./vendor/fonts/plus-jakarta-sans.css" />
+  <link rel="stylesheet" href="./vendor/maplibre-gl/maplibre-gl.css" />
+  <link rel="stylesheet" href="./vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="./style.css" />
-  <script
-    src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js"
-    crossorigin=""
-    defer
-  ></script>
-  <script
-    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-    crossorigin=""
-    defer
-  ></script>
+  <script src="./vendor/maplibre-gl/maplibre-gl.js" defer></script>
+  <script src="./vendor/leaflet/leaflet.js" defer></script>
 </head>
 <body>
   <div id="app">
@@ -135,10 +119,10 @@
 
           <div id="difficulty-legend" class="difficulty-legend" aria-label="Route difficulty colors">
             <span class="legend-text">Easy</span>
-            <span class="legend-dot" style="background:#34c759" title="Corners 5-6"></span>
-            <span class="legend-dot" style="background:#ffd60a" title="Corners 3-4"></span>
-            <span class="legend-dot" style="background:#ff9500" title="Corner 2"></span>
-            <span class="legend-dot" style="background:#ff3b30" title="Corner 1 / Hairpin"></span>
+            <span class="legend-dot legend-dot-green" title="Corners 5-6"></span>
+            <span class="legend-dot legend-dot-yellow" title="Corners 3-4"></span>
+            <span class="legend-dot legend-dot-orange" title="Corner 2"></span>
+            <span class="legend-dot legend-dot-red" title="Corner 1 / Hairpin"></span>
             <span class="legend-text">Hard</span>
           </div>
 
@@ -379,9 +363,17 @@
           </section>
 
           <section class="settings-card smoked-glass">
-            <div class="setting-row" style="border-top:none;padding-top:0;">
-              <span>Field Telemetry</span>
-              <button id="export-log-btn" class="btn-secondary-pill" type="button">Export drive log</button>
+            <div class="telemetry-stack">
+              <div class="setting-row setting-row-first">
+                <span>Field Telemetry</span>
+                <div class="telemetry-actions">
+                  <button id="export-log-btn" class="btn-secondary-pill" type="button">Export drive log</button>
+                  <button id="delete-logs-btn" class="btn-delete-pill-sm" type="button">Delete drive logs</button>
+                </div>
+              </div>
+              <p class="telemetry-warn">
+                Saved only on this device. Exported JSON files contain exact GPS coordinates and timestamps.
+              </p>
             </div>
             <div class="setting-row">
               <span>Tutorial</span>
@@ -390,6 +382,10 @@
             <div class="setting-row">
               <span>Privacy Policy</span>
               <a href="./privacy.html" class="btn-secondary-pill link-pill">Privacy</a>
+            </div>
+            <div class="setting-row">
+              <span>Terms of Use</span>
+              <a href="./privacy.html#terms" class="btn-secondary-pill link-pill">Terms &amp; Safety</a>
             </div>
             <div class="setting-row">
               <span>Open-Source Credits</span>
@@ -401,7 +397,7 @@
             </div>
             <div class="setting-row">
               <span>App Version</span>
-              <span id="app-version-label" class="version-label">v1.7.0</span>
+              <span id="app-version-label" class="version-label">v1.8.0</span>
             </div>
           </section>
         </div>
@@ -724,7 +720,7 @@
         </header>
         <div class="modal-body">
           <p class="disclaimer-text">
-            For fun and passengers only. Obey traffic laws. The driver must not look at or touch the phone while driving.
+            For fun and passengers only. The driver must not look at or touch the phone while driving. No guarantee of road conditions or route accuracy. Obey traffic laws.
           </p>
         </div>
         <footer class="modal-footer">
@@ -761,13 +757,16 @@
         </header>
         <div class="modal-body">
           <ul class="credits-list">
-            <li><strong>OpenStreetMap contributors</strong> — map data (&copy; OpenStreetMap)</li>
-            <li><strong>OpenFreeMap</strong> — vector tile hosting &amp; Liberty base schema</li>
-            <li><strong>OpenMapTiles</strong> — vector tile schema</li>
-            <li><strong>OSRM</strong> — open-source routing engine</li>
-            <li><strong>Photon (Komoot)</strong> — geocoding &amp; reverse search</li>
-            <li><strong>MapLibre</strong> — WebGL vector map renderer</li>
-            <li><strong>Kokoro-82M (Apache-2.0)</strong> — offline neural co-driver voices</li>
+            <li><strong>&copy; OpenStreetMap contributors (ODbL)</strong> — map data (<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">openstreetmap.org/copyright</a>)</li>
+            <li><strong>OpenFreeMap</strong> — free vector tile hosting &amp; Liberty style base (MIT / BSD-3-Clause / CC BY 4.0)</li>
+            <li><strong>&copy; OpenMapTiles</strong> — vector tile schema (BSD-3-Clause / CC BY 4.0)</li>
+            <li><strong>OSRM (router.project-osrm.org)</strong> — open-source routing engine (BSD-2-Clause)</li>
+            <li><strong>Photon (photon.komoot.io)</strong> — OpenStreetMap geocoding &amp; reverse search (Apache-2.0)</li>
+            <li><strong>MapLibre GL JS</strong> — WebGL vector map renderer (BSD-3-Clause)</li>
+            <li><strong>Leaflet</strong> — fallback raster map renderer (BSD-2-Clause)</li>
+            <li><strong>AWS Terrain Tiles / Mapzen Joerd</strong> — USGS, NOAA, EU-DEM, ArcticDEM elevation data</li>
+            <li><strong>Kokoro-82M</strong> — offline neural co-driver voices (Apache-2.0)</li>
+            <li><strong>Plus Jakarta Sans</strong> — UI typography (SIL OFL 1.1)</li>
           </ul>
         </div>
         <footer class="modal-footer">
@@ -775,24 +774,27 @@
         </footer>
       </div>
     </div>
+
+    <!-- EXPORT LOG WARNING MODAL -->
+    <div id="export-log-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="export-log-title">
+      <div class="modal-card smoked-glass">
+        <header class="modal-header">
+          <h2 id="export-log-title">Export drive log</h2>
+        </header>
+        <div class="modal-body">
+          <p class="disclaimer-text">
+            This JSON file contains your recorded GPS coordinates, speeds, and timestamps. It stays strictly on your device — only share it with people you trust.
+          </p>
+        </div>
+        <footer class="modal-footer modal-footer-split">
+          <button id="export-log-cancel-btn" class="btn btn-secondary-pill" type="button">Cancel</button>
+          <button id="export-log-confirm-btn" class="btn btn-primary" type="button">Download JSON</button>
+        </footer>
+      </div>
+    </div>
   </div>
 
-  <script type="module" src="./app.js" onerror="document.getElementById('map-spinner')?.classList.add('hidden'); const t=document.getElementById('map-placeholder-text'); if(t) t.textContent='Failed to load app.js module.'; const b=document.getElementById('error-banner'); const et=document.getElementById('error-text'); if(b&&et){ et.textContent='Failed to load app.js module. Serve the project over HTTP and reload.'; b.classList.remove('hidden'); }"></script>
-  <script>
-    setTimeout(function () {
-      if (!window.__rallyBooted) {
-        var sp = document.getElementById('map-spinner');
-        if (sp) sp.classList.add('hidden');
-        var txt = document.getElementById('map-placeholder-text');
-        if (txt) txt.textContent = 'App failed to initialize. Check console or reload.';
-        var b = document.getElementById('error-banner');
-        var et = document.getElementById('error-text');
-        if (b && et) {
-          et.textContent = 'RallyCall failed to start cleanly. Please hard-refresh (Ctrl+Shift+R).';
-          b.classList.remove('hidden');
-        }
-      }
-    }, 6000);
-  </script>
+  <script id="boot-guard-script" src="./boot-guard.js" defer></script>
+  <script id="app-module-script" type="module" src="./app.js"></script>
 </body>
 </html>

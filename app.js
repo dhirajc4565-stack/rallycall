@@ -31,13 +31,57 @@ import {
   buildSegmentedRouteFeatures,
   buildHeadingUpRouteSvgPaths,
 } from './styles/make-style.js';
+import { createServiceFetcher } from './api-guard.js';
 
-const APP_VERSION = 'v1.7.0 (build 20261218.1)';
+const APP_VERSION = 'v1.8.0 (build 20261218.2)';
 const STORAGE_SETTINGS_KEY = 'rallycall_settings_v1';
 const STORAGE_DISCLAIMER_KEY = 'rallycall_disclaimer_v1';
 const STORAGE_TUTORIAL_KEY = 'rallycall_tutorial_v1';
 const STORAGE_SAVED_ROUTES_KEY = 'rallycall_saved_routes_v1';
 const STORAGE_DRIVE_LOGS_KEY = 'rallycall_drive_logs_v1';
+
+const ALLOWED_VOICE_LANGS = new Set(['en-IN', 'hi-IN', 'mr-IN', 'en-US', 'en-GB']);
+const photonFetcher = createServiceFetcher({
+  serviceName: 'Photon search',
+  minIntervalMs: 1000,
+  cacheTtlMs: 10 * 60 * 1000,
+  maxCacheEntries: 60,
+});
+const osrmFetcher = createServiceFetcher({
+  serviceName: 'OSRM routing',
+  minIntervalMs: 1000,
+  cacheTtlMs: 10 * 60 * 1000,
+  maxCacheEntries: 40,
+});
+
+function parseValidatedQueryFlags() {
+  try {
+    const rawSearch = String(window.location.search || '');
+    if (rawSearch.length > 512) return { forceLockParam: false };
+    const params = new URLSearchParams(rawSearch);
+    return { forceLockParam: params.get('lock') === '1' };
+  } catch {
+    return { forceLockParam: false };
+  }
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function createSvgEl(tag, attrs = {}, children = []) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v !== undefined && v !== null) {
+      node.setAttribute(k, String(v));
+    }
+  }
+  for (const child of children) {
+    if (typeof child === 'string') {
+      node.appendChild(document.createTextNode(child));
+    } else if (child) {
+      node.appendChild(child);
+    }
+  }
+  return node;
+}
 
 const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const OSM_ATTRIBUTION = '&copy; OpenStreetMap contributors';
@@ -82,7 +126,7 @@ const state = {
   activeTab: 'plan',
   expandedTimeId: null,
   passengerMode: false,
-  forceLockParam: new URLSearchParams(window.location.search).get('lock') === '1',
+  forceLockParam: parseValidatedQueryFlags().forceLockParam,
   drivingLock: new DrivingLockController(),
   lockWatchId: null,
   lockLastPos: null,
@@ -280,6 +324,10 @@ const el = {
   passengerModeToggle: document.getElementById('passenger-mode-toggle'),
   testVoiceBtn: document.getElementById('test-voice-btn'),
   exportLogBtn: document.getElementById('export-log-btn'),
+  deleteLogsBtn: document.getElementById('delete-logs-btn'),
+  exportLogModal: document.getElementById('export-log-modal'),
+  exportLogCancelBtn: document.getElementById('export-log-cancel-btn'),
+  exportLogConfirmBtn: document.getElementById('export-log-confirm-btn'),
   appVersionLabel: document.getElementById('app-version-label'),
   cornerSliders: [1, 2, 3, 4].map((sev) => ({
     sev,
@@ -324,43 +372,74 @@ const el = {
   tutNextBtn: document.getElementById('tut-next-btn'),
 };
 
+function clampNum(value, min, max, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+}
+
 function loadSettings() {
   const defaultVoiceId = getDefaultVoiceId();
+  const baseCornerSpeeds = { ...DEFAULT_SETTINGS.cornerSpeeds };
   try {
     const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
     if (!raw) {
-      return { ...DEFAULT_SETTINGS, voiceId: defaultVoiceId, cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds } };
+      return { ...DEFAULT_SETTINGS, voiceId: defaultVoiceId, cornerSpeeds: baseCornerSpeeds };
     }
     const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ...DEFAULT_SETTINGS, voiceId: defaultVoiceId, cornerSpeeds: baseCornerSpeeds };
+    }
+
     const voiceId = VOICE_PACKS.some((v) => v.id === parsed.voiceId) ? parsed.voiceId : defaultVoiceId;
     const voiceStyle = VOICE_STYLES.includes(parsed.voiceStyle) ? parsed.voiceStyle : DEFAULT_VOICE_STYLE;
-    const voiceVolume = parsed.voiceVolume !== undefined
-      ? Math.max(0, Math.min(1, Number(parsed.voiceVolume)))
-      : DEFAULT_SETTINGS.voiceVolume;
+    const voiceVolume = clampNum(parsed.voiceVolume, 0, 1, DEFAULT_SETTINGS.voiceVolume);
+    const speechRate = clampNum(parsed.speechRate, 0.5, 2.0, DEFAULT_SETTINGS.speechRate);
+    const voiceLang = ALLOWED_VOICE_LANGS.has(parsed.voiceLang) ? parsed.voiceLang : DEFAULT_SETTINGS.voiceLang;
+    const callStyle = parsed.callStyle === 'simple' ? 'simple' : 'rally';
+    const units = parsed.units === 'imperial' ? 'imperial' : 'metric';
+    const leadSeconds = clampNum(parsed.leadSeconds, 2, 12, DEFAULT_SETTINGS.leadSeconds);
     const mapStyle = STYLE_BY_ID[parsed.mapStyle] ? parsed.mapStyle : DEFAULT_SETTINGS.mapStyle;
     const routeColorMode = parsed.routeColorMode === 'orange' ? 'orange' : 'difficulty';
     const hudLayout = parsed.hudLayout === 'windscreen' ? 'windscreen' : 'map';
-    const hudBrightness = parsed.hudBrightness !== undefined
-      ? Math.max(30, Math.min(100, Number(parsed.hudBrightness) || 100))
-      : 100;
-    const cameraTilt = parsed.cameraTilt !== undefined
-      ? Math.max(30, Math.min(65, Number(parsed.cameraTilt) || 55))
-      : DEFAULT_SETTINGS.cameraTilt;
+    const hudBrightness = clampNum(parsed.hudBrightness, 30, 100, 100);
+    const cameraTilt = clampNum(parsed.cameraTilt, 30, 65, DEFAULT_SETTINGS.cameraTilt);
+    const demoSpeedKmh = clampNum(parsed.demoSpeedKmh, 15, 160, DEFAULT_SETTINGS.demoSpeedKmh);
+    const rawSpeeds = parsed.cornerSpeeds && typeof parsed.cornerSpeeds === 'object' ? parsed.cornerSpeeds : {};
+
     return {
-      ...DEFAULT_SETTINGS,
-      ...parsed,
       voiceId,
       voiceStyle,
       voiceVolume,
+      voiceURI: typeof parsed.voiceURI === 'string' ? parsed.voiceURI.slice(0, 120) : '',
+      voiceLang,
+      speechRate,
+      voiceEnabled: parsed.voiceEnabled !== false,
+      showCallText: parsed.showCallText !== false,
+      callStyle,
+      units,
+      leadSeconds,
+      oledMode: Boolean(parsed.oledMode),
+      mirrorMode: Boolean(parsed.mirrorMode),
+      hudLayout,
+      autoWindscreenMirror: parsed.autoWindscreenMirror !== false,
+      hudBrightness,
       mapStyle,
       routeColorMode,
-      hudLayout,
-      hudBrightness,
+      autoDayNight: Boolean(parsed.autoDayNight),
+      mirrorHudBlack: parsed.mirrorHudBlack !== false,
+      buildings3d: parsed.buildings3d !== false,
       cameraTilt,
-      cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds, ...(parsed.cornerSpeeds || {}) },
+      demoMode: Boolean(parsed.demoMode),
+      demoSpeedKmh,
+      cornerSpeeds: {
+        1: clampNum(rawSpeeds[1], 15, 70, baseCornerSpeeds[1]),
+        2: clampNum(rawSpeeds[2], 25, 90, baseCornerSpeeds[2]),
+        3: clampNum(rawSpeeds[3], 35, 115, baseCornerSpeeds[3]),
+        4: clampNum(rawSpeeds[4], 45, 140, baseCornerSpeeds[4]),
+      },
     };
   } catch {
-    return { ...DEFAULT_SETTINGS, voiceId: defaultVoiceId, cornerSpeeds: { ...DEFAULT_SETTINGS.cornerSpeeds } };
+    return { ...DEFAULT_SETTINGS, voiceId: defaultVoiceId, cornerSpeeds: baseCornerSpeeds };
   }
 }
 
@@ -372,11 +451,49 @@ function saveSettings() {
   }
 }
 
+function sanitizeSavedRouteEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (typeof raw.id !== 'string' || typeof raw.name !== 'string') return null;
+  if (!Array.isArray(raw.waypoints) || raw.waypoints.length < 2) return null;
+  const waypoints = raw.waypoints
+    .filter((w) => w && Number.isFinite(Number(w.lat)) && Number.isFinite(Number(w.lng)))
+    .map((w) => ({
+      lat: Number(w.lat),
+      lng: Number(w.lng),
+      name: typeof w.name === 'string' ? w.name.slice(0, 80) : '',
+    }));
+  if (waypoints.length < 2) return null;
+  const timeMs = clampNum(raw.timeMs, 0, 86400000, 0);
+  const trace = Array.isArray(raw.trace)
+    ? raw.trace
+        .filter((t) => Array.isArray(t) && t.length >= 2 && Number.isFinite(t[0]) && Number.isFinite(t[1]))
+        .slice(0, 80)
+        .map((t) => [Number(t[0]), Number(t[1]), Number.isFinite(Number(t[2])) ? Number(t[2]) : 0])
+    : [];
+  return {
+    id: raw.id.slice(0, 64),
+    name: raw.name.slice(0, 60) || 'Untitled Stage',
+    routeKey: typeof raw.routeKey === 'string' ? raw.routeKey.slice(0, 140) : '',
+    isDemo: Boolean(raw.isDemo),
+    timeMs,
+    timeFormatted: typeof raw.timeFormatted === 'string' ? raw.timeFormatted.slice(0, 16) : formatTimeCentis(timeMs),
+    distanceM: clampNum(raw.distanceM, 0, 10000000, 0),
+    cornersCount: clampNum(raw.cornersCount, 0, 10000, 0),
+    topSpeedMps: clampNum(raw.topSpeedMps, 0, 200, 0),
+    minSpeedMps: clampNum(raw.minSpeedMps, 0, 200, 0),
+    avgSpeedMps: clampNum(raw.avgSpeedMps, 0, 200, 0),
+    trace,
+    waypoints,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt.slice(0, 40) : '',
+  };
+}
+
 function loadSavedRoutes() {
   try {
     const raw = localStorage.getItem(STORAGE_SAVED_ROUTES_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map(sanitizeSavedRouteEntry).filter(Boolean).slice(0, 100);
   } catch {
     return [];
   }
@@ -418,9 +535,9 @@ function cancelDestinationAnnounce() {
   state.destAnnounceGen++;
 }
 
-function showDestinationToast(name) {
+function showNoticeToast(message, durationMs = 3600) {
   if (!el.destToast) return;
-  el.destToast.textContent = `Destination: ${name}`;
+  el.destToast.textContent = message;
   el.destToast.classList.remove('hidden');
   if (state.destToastTimer) {
     clearTimeout(state.destToastTimer);
@@ -428,7 +545,11 @@ function showDestinationToast(name) {
   state.destToastTimer = setTimeout(() => {
     el.destToast?.classList.add('hidden');
     state.destToastTimer = null;
-  }, 3600);
+  }, durationMs);
+}
+
+function showDestinationToast(name) {
+  showNoticeToast(`Destination: ${name}`, 3600);
 }
 
 function speakDestinationName(name) {
@@ -783,62 +904,16 @@ function applyDrivingLockUI() {
   }
 }
 
-function startBackgroundLockMonitor() {
-  if (!navigator.geolocation || !navigator.permissions?.query || state.lockWatchId !== null) return;
-  navigator.permissions
-    .query({ name: 'geolocation' })
-    .then((status) => {
-      if (status.state !== 'granted' || state.lockWatchId !== null) return;
-      state.lockWatchId = navigator.geolocation.watchPosition(
-        (pos) => {
-          if (state.isDriving) return;
-          const acc = pos.coords.accuracy;
-          if (typeof acc === 'number' && acc > 50) return;
-
-          const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-          const nowMs = pos.timestamp || Date.now();
-          let speedMps = pos.coords.speed;
-          if (speedMps === null || speedMps === undefined || Number.isNaN(speedMps) || speedMps < 0) {
-            if (state.lockLastPos && state.lockLastTs && nowMs > state.lockLastTs) {
-              const dt = (nowMs - state.lockLastTs) / 1000;
-              if (dt >= 0.3) {
-                const toRad = Math.PI / 180;
-                const dLat = (coords.lat - state.lockLastPos.lat) * toRad;
-                const dLng = (coords.lng - state.lockLastPos.lng) * toRad;
-                const a =
-                  Math.sin(dLat / 2) ** 2 +
-                  Math.cos(state.lockLastPos.lat * toRad) *
-                    Math.cos(coords.lat * toRad) *
-                    Math.sin(dLng / 2) ** 2;
-                const dist = 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)));
-                speedMps = dist / dt;
-              } else {
-                speedMps = 0;
-              }
-            } else {
-              speedMps = 0;
-            }
-          }
-          state.lockLastPos = coords;
-          state.lockLastTs = nowMs;
-
-          state.drivingLock.updateSpeed(speedMps, nowMs, {
-            demoMode: state.settings.demoMode,
-            passengerMode: state.passengerMode,
-            forceLock: state.forceLockParam,
-          });
-          applyDrivingLockUI();
-        },
-        () => {},
-        { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
-      );
-    })
-    .catch(() => {});
+function stopBackgroundLockMonitor() {
+  if (state.lockWatchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(state.lockWatchId);
+    state.lockWatchId = null;
+  }
 }
 
 function renderVoicePicker() {
   if (!el.voicePickerGrid) return;
-  el.voicePickerGrid.innerHTML = '';
+  el.voicePickerGrid.replaceChildren();
   const activeVoiceId = state.settings.voiceId || getDefaultVoiceId();
 
   for (const pack of VOICE_PACKS) {
@@ -851,13 +926,21 @@ function renderVoicePicker() {
     selectBtn.className = 'voice-card-select';
     selectBtn.setAttribute('role', 'radio');
     selectBtn.setAttribute('aria-checked', String(pack.id === activeVoiceId));
-    selectBtn.innerHTML = `
-      <div class="voice-card-top">
-        <span class="voice-card-name">${pack.name}</span>
-        <span class="voice-accent-tag">${pack.accent}</span>
-      </div>
-      <span class="voice-card-meta">${pack.accent} ${pack.gender}</span>
-    `;
+
+    const topRow = document.createElement('div');
+    topRow.className = 'voice-card-top';
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'voice-card-name';
+    nameSpan.textContent = pack.name;
+    const accentTag = document.createElement('span');
+    accentTag.className = 'voice-accent-tag';
+    accentTag.textContent = pack.accent;
+    topRow.append(nameSpan, accentTag);
+
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'voice-card-meta';
+    metaSpan.textContent = `${pack.accent} ${pack.gender}`;
+    selectBtn.append(topRow, metaSpan);
     selectBtn.addEventListener('click', () => {
       state.settings.voiceId = pack.id;
       saveSettings();
@@ -922,43 +1005,51 @@ const TUTORIAL_STEPS = [
   {
     title: 'Plan your stage',
     body: 'Plan your stage: search, use the mic, or tap the map to add points, then Calculate.',
-    svg: `<svg viewBox="0 0 180 100" width="160" height="90" fill="none">
-      <rect x="18" y="10" width="144" height="80" rx="12" fill="#131a29" stroke="#2d3648" stroke-width="1.5"/>
-      <path d="M40 68 Q75 40 96 52 T138 28" stroke="#ff5a00" stroke-width="4" stroke-linecap="round"/>
-      <circle cx="40" cy="68" r="7" fill="#e85d04" stroke="#fff" stroke-width="2"/>
-      <circle cx="138" cy="28" r="7" fill="#e85d04" stroke="#fff" stroke-width="2"/>
-      <circle cx="34" cy="25" r="8" fill="#1f2937"/><path d="M34 21v5m0 3v1" stroke="#e85d04" stroke-width="2" stroke-linecap="round"/>
-    </svg>`,
+    buildSvg: () =>
+      createSvgEl('svg', { viewBox: '0 0 180 100', width: 160, height: 90, fill: 'none' }, [
+        createSvgEl('rect', { x: 18, y: 10, width: 144, height: 80, rx: 12, fill: '#131a29', stroke: '#2d3648', 'stroke-width': 1.5 }),
+        createSvgEl('path', { d: 'M40 68 Q75 40 96 52 T138 28', stroke: '#ff5a00', 'stroke-width': 4, 'stroke-linecap': 'round' }),
+        createSvgEl('circle', { cx: 40, cy: 68, r: 7, fill: '#e85d04', stroke: '#fff', 'stroke-width': 2 }),
+        createSvgEl('circle', { cx: 138, cy: 28, r: 7, fill: '#e85d04', stroke: '#fff', 'stroke-width': 2 }),
+        createSvgEl('circle', { cx: 34, cy: 25, r: 8, fill: '#1f2937' }),
+        createSvgEl('path', { d: 'M34 21v5m0 3v1', stroke: '#e85d04', 'stroke-width': 2, 'stroke-linecap': 'round' }),
+      ]),
   },
   {
     title: 'Keep screen awake',
     body: 'Start the stage and keep the screen on and RallyCall open.',
-    svg: `<svg viewBox="0 0 180 100" width="160" height="90" fill="none">
-      <rect x="64" y="10" width="52" height="80" rx="10" fill="#131a29" stroke="#e85d04" stroke-width="2"/>
-      <circle cx="90" cy="50" r="14" fill="#e85d04"/>
-      <polygon points="86,43 99,50 86,57" fill="#fff"/>
-      <path d="M44 34 L50 38 M40 50 L48 50 M136 34 L130 38 M140 50 L132 50" stroke="#ffd60a" stroke-width="2.5" stroke-linecap="round"/>
-    </svg>`,
+    buildSvg: () =>
+      createSvgEl('svg', { viewBox: '0 0 180 100', width: 160, height: 90, fill: 'none' }, [
+        createSvgEl('rect', { x: 64, y: 10, width: 52, height: 80, rx: 10, fill: '#131a29', stroke: '#e85d04', 'stroke-width': 2 }),
+        createSvgEl('circle', { cx: 90, cy: 50, r: 14, fill: '#e85d04' }),
+        createSvgEl('polygon', { points: '86,43 99,50 86,57', fill: '#fff' }),
+        createSvgEl('path', { d: 'M44 34 L50 38 M40 50 L48 50 M136 34 L130 38 M140 50 L132 50', stroke: '#ffd60a', 'stroke-width': 2.5, 'stroke-linecap': 'round' }),
+      ]),
   },
   {
     title: 'Pace note scale',
     body: 'Listen for calls: Right 3, 80, Left 5. 1 is tight, 6 is flat.',
-    svg: `<svg viewBox="0 0 180 100" width="160" height="90" fill="none">
-      <rect x="20" y="20" width="22" height="22" rx="6" fill="#ff3b30"/><text x="31" y="35" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">1</text>
-      <rect x="52" y="20" width="22" height="22" rx="6" fill="#ffd60a"/><text x="63" y="35" text-anchor="middle" fill="#000" font-size="12" font-weight="800">3</text>
-      <rect x="84" y="20" width="22" height="22" rx="6" fill="#34c759"/><text x="95" y="35" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">6</text>
-      <path d="M126 36 C134 26 134 40 142 24 C148 16 154 44 160 30" stroke="#4aa3ff" stroke-width="3" stroke-linecap="round"/>
-      <text x="90" y="72" text-anchor="middle" fill="#dfe4ec" font-size="12" font-weight="700">Right 3 · 80 · Left 5</text>
-    </svg>`,
+    buildSvg: () =>
+      createSvgEl('svg', { viewBox: '0 0 180 100', width: 160, height: 90, fill: 'none' }, [
+        createSvgEl('rect', { x: 20, y: 20, width: 22, height: 22, rx: 6, fill: '#ff3b30' }),
+        createSvgEl('text', { x: 31, y: 35, 'text-anchor': 'middle', fill: '#fff', 'font-size': 12, 'font-weight': 800 }, ['1']),
+        createSvgEl('rect', { x: 52, y: 20, width: 22, height: 22, rx: 6, fill: '#ffd60a' }),
+        createSvgEl('text', { x: 63, y: 35, 'text-anchor': 'middle', fill: '#000', 'font-size': 12, 'font-weight': 800 }, ['3']),
+        createSvgEl('rect', { x: 84, y: 20, width: 22, height: 22, rx: 6, fill: '#34c759' }),
+        createSvgEl('text', { x: 95, y: 35, 'text-anchor': 'middle', fill: '#fff', 'font-size': 12, 'font-weight': 800 }, ['6']),
+        createSvgEl('path', { d: 'M126 36 C134 26 134 40 142 24 C148 16 154 44 160 30', stroke: '#4aa3ff', 'stroke-width': 3, 'stroke-linecap': 'round' }),
+        createSvgEl('text', { x: 90, y: 72, 'text-anchor': 'middle', fill: '#dfe4ec', 'font-size': 12, 'font-weight': 700 }, ['Right 3 · 80 · Left 5']),
+      ]),
   },
   {
     title: 'Drive safely',
     body: 'Safety: for passengers and fun; the driver must not use the phone while driving. Typing locks when you move.',
-    svg: `<svg viewBox="0 0 180 100" width="160" height="90" fill="none">
-      <path d="M90 14 L126 28 V52 C126 70 108 82 90 88 C72 82 54 70 54 52 V28 Z" fill="#131a29" stroke="#e85d04" stroke-width="2.5"/>
-      <rect x="78" y="46" width="24" height="20" rx="4" fill="#e85d04"/>
-      <path d="M83 46 V40 A7 7 0 0 1 97 40 V46" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
-    </svg>`,
+    buildSvg: () =>
+      createSvgEl('svg', { viewBox: '0 0 180 100', width: 160, height: 90, fill: 'none' }, [
+        createSvgEl('path', { d: 'M90 14 L126 28 V52 C126 70 108 82 90 88 C72 82 54 70 54 52 V28 Z', fill: '#131a29', stroke: '#e85d04', 'stroke-width': 2.5 }),
+        createSvgEl('rect', { x: 78, y: 46, width: 24, height: 20, rx: 4, fill: '#e85d04' }),
+        createSvgEl('path', { d: 'M83 46 V40 A7 7 0 0 1 97 40 V46', stroke: '#ffffff', 'stroke-width': 2.5, 'stroke-linecap': 'round' }),
+      ]),
   },
 ];
 
@@ -968,7 +1059,7 @@ function renderTutorialStep() {
   const step = TUTORIAL_STEPS[tutorialStepIndex] || TUTORIAL_STEPS[0];
   if (el.tutStepLabel) el.tutStepLabel.textContent = `${tutorialStepIndex + 1} / ${TUTORIAL_STEPS.length}`;
   if (el.tutProgressFill) el.tutProgressFill.style.width = `${((tutorialStepIndex + 1) / TUTORIAL_STEPS.length) * 100}%`;
-  if (el.tutSvgWrap) el.tutSvgWrap.innerHTML = step.svg;
+  if (el.tutSvgWrap) el.tutSvgWrap.replaceChildren(step.buildSvg());
   if (el.tutTitle) el.tutTitle.textContent = step.title;
   if (el.tutBody) el.tutBody.textContent = step.body;
   if (el.tutBackBtn) {
@@ -1094,7 +1185,10 @@ function loadDriveLogs() {
   try {
     const raw = localStorage.getItem(STORAGE_DRIVE_LOGS_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((entry) => entry && typeof entry === 'object' && Array.isArray(entry.fixes) && Array.isArray(entry.calls))
+      .slice(0, 3);
   } catch {
     return [];
   }
@@ -1120,16 +1214,39 @@ function exportLatestDriveLog() {
     showError('No real GPS drive logs saved yet. Complete or run a live stage first.');
     return;
   }
+  if (el.exportLogModal) {
+    el.exportLogModal.classList.remove('hidden');
+    return;
+  }
+  performDriveLogDownload();
+}
+
+function performDriveLogDownload() {
+  el.exportLogModal?.classList.add('hidden');
+  const logs = loadDriveLogs();
+  if (logs.length === 0) return;
   const latest = logs[0];
+  const safeId = String(latest.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '');
   const blob = new Blob([JSON.stringify(latest, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `rallycall-drive-log-${latest.id}.json`;
+  a.download = `rallycall-drive-log-${safeId || 'latest'}.json`;
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showNoticeToast('Local JSON downloaded (contains GPS location data).');
+}
+
+function deleteAllDriveLogs() {
+  try {
+    localStorage.removeItem(STORAGE_DRIVE_LOGS_KEY);
+  } catch {
+    // Ignore storage issues.
+  }
+  state.currentDriveLog = null;
+  showNoticeToast('Drive logs deleted from this device.');
 }
 
 function registerServiceWorker() {
@@ -1239,7 +1356,7 @@ function showVoiceAlternativeMatches() {
   el.voiceConfirmStage?.classList.add('hidden');
   el.voiceAltsStage?.classList.remove('hidden');
 
-  el.voiceAltsList.innerHTML = '';
+  el.voiceAltsList.replaceChildren();
   const alts = state.voiceMatches.slice(1, 4);
   const items = alts.length > 0 ? alts : state.voiceMatches.slice(0, 3);
 
@@ -1252,9 +1369,13 @@ function showVoiceAlternativeMatches() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'voice-alt-btn smoked-glass';
-    btn.innerHTML = `<span class="voice-alt-name"></span><span class="voice-alt-sub"></span>`;
-    btn.querySelector('.voice-alt-name').textContent = name;
-    btn.querySelector('.voice-alt-sub').textContent = sub || 'Tap to set destination';
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'voice-alt-name';
+    nameSpan.textContent = name;
+    const subSpan = document.createElement('span');
+    subSpan.className = 'voice-alt-sub';
+    subSpan.textContent = sub || 'Tap to set destination';
+    btn.append(nameSpan, subSpan);
     btn.addEventListener('click', () => selectVoiceFeature(feat));
     li.appendChild(btn);
     el.voiceAltsList.appendChild(li);
@@ -1293,27 +1414,34 @@ function showVoiceMatchConfirm(features) {
 }
 
 async function handleVoiceFinalTranscript(transcript) {
+  const cleanTranscript = String(transcript || '').trim();
   el.voiceStatusLabel.textContent = 'Searching...';
-  el.voiceTranscript.textContent = transcript;
+  el.voiceTranscript.textContent = cleanTranscript;
+  if (cleanTranscript.length < 3) {
+    closeVoiceOverlay();
+    showError('Speak at least 3 characters for destination search.');
+    return;
+  }
   const center = state.planMap ? state.planMap.getCenter() : state.origin;
+  const latQ = Number(center.lat).toFixed(3);
+  const lngQ = Number(center.lng).toFixed(3);
   const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(
-    transcript
-  )}&limit=4&lat=${center.lat}&lon=${center.lng}`;
+    cleanTranscript
+  )}&limit=4&lat=${latQ}&lon=${lngQ}`;
+  const cacheKey = `voice:${cleanTranscript.toLowerCase()}:${latQ}:${lngQ}`;
 
   try {
-    const resp = await fetch(url);
-    if (!resp.ok) throw new Error('Search failed');
-    const data = await resp.json();
+    const { data } = await photonFetcher.fetchJson(url, { cacheKey });
     const features = (data.features || []).filter((f) => f.geometry?.coordinates?.length >= 2);
     if (features.length === 0) {
       closeVoiceOverlay();
-      showError(`No matching destination found for "${transcript}".`);
+      showError(`No matching destination found for "${cleanTranscript}".`);
       return;
     }
     showVoiceMatchConfirm(features);
-  } catch {
+  } catch (err) {
     closeVoiceOverlay();
-    showError('Voice search needs internet');
+    showError(err?.name === 'ApiRateLimitError' ? err.message : 'Voice search needs internet');
   }
 }
 
@@ -1460,19 +1588,24 @@ function ensureBlueDotElement() {
   if (state.blueDotEl) return state.blueDotEl;
   const wrap = document.createElement('div');
   wrap.className = 'blue-dot-wrap';
-  wrap.innerHTML = `
-    <div class="blue-dot-halo"></div>
-    <svg class="blue-dot-cone hidden" viewBox="0 0 48 48" aria-hidden="true">
-      <defs>
-        <linearGradient id="coneGrad" x1="0" y1="1" x2="0" y2="0">
-          <stop offset="0%" stop-color="#1a73e8" stop-opacity="0.55"/>
-          <stop offset="100%" stop-color="#1a73e8" stop-opacity="0"/>
-        </linearGradient>
-      </defs>
-      <path d="M24 24 L13 3 Q24 0 35 3 Z" fill="url(#coneGrad)"/>
-    </svg>
-    <div class="blue-dot-core"></div>
-  `;
+  const halo = document.createElement('div');
+  halo.className = 'blue-dot-halo';
+  const coneSvg = createSvgEl(
+    'svg',
+    { class: 'blue-dot-cone hidden', viewBox: '0 0 48 48', 'aria-hidden': 'true' },
+    [
+      createSvgEl('defs', {}, [
+        createSvgEl('linearGradient', { id: 'coneGrad', x1: 0, y1: 1, x2: 0, y2: 0 }, [
+          createSvgEl('stop', { offset: '0%', 'stop-color': '#1a73e8', 'stop-opacity': '0.55' }),
+          createSvgEl('stop', { offset: '100%', 'stop-color': '#1a73e8', 'stop-opacity': '0' }),
+        ]),
+      ]),
+      createSvgEl('path', { d: 'M24 24 L13 3 Q24 0 35 3 Z', fill: 'url(#coneGrad)' }),
+    ]
+  );
+  const core = document.createElement('div');
+  core.className = 'blue-dot-core';
+  wrap.append(halo, coneSvg, core);
   state.blueDotEl = wrap;
   return wrap;
 }
@@ -1521,7 +1654,7 @@ function syncBlueDotOverlay() {
     if (!state.blueDotMarker) {
       const icon = L.divIcon({
         className: 'wp-marker-icon',
-        html: dotEl.outerHTML,
+        html: dotEl.cloneNode(true),
         iconSize: [48, 48],
         iconAnchor: [24, 24],
       });
@@ -1541,7 +1674,29 @@ function handlePlanGpsFix(pos, easeToZoom16 = false) {
   state.hasGpsOrigin = true;
 
   const heading = pos.coords.heading;
-  const speed = pos.coords.speed;
+  let speed = pos.coords.speed;
+  const nowMs = pos.timestamp || Date.now();
+  if (speed === null || speed === undefined || Number.isNaN(speed) || speed < 0) {
+    if (state.lockLastPos && state.lockLastTs && nowMs > state.lockLastTs) {
+      const dt = (nowMs - state.lockLastTs) / 1000;
+      if (dt >= 0.3) {
+        const toRad = Math.PI / 180;
+        const dLat = (state.origin.lat - state.lockLastPos.lat) * toRad;
+        const dLng = (state.origin.lng - state.lockLastPos.lng) * toRad;
+        const a =
+          Math.sin(dLat / 2) ** 2 +
+          Math.cos(state.lockLastPos.lat * toRad) *
+            Math.cos(state.origin.lat * toRad) *
+            Math.sin(dLng / 2) ** 2;
+        speed = (2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)))) / dt;
+      } else {
+        speed = null;
+      }
+    }
+  }
+  state.lockLastPos = { ...state.origin };
+  state.lockLastTs = nowMs;
+
   const moving = (typeof speed === 'number' && !Number.isNaN(speed) && speed > 0.5) || (speed == null && typeof heading === 'number' && !Number.isNaN(heading));
   state.gpsHeadingDeg = moving && typeof heading === 'number' && !Number.isNaN(heading) ? heading : null;
 
@@ -1554,7 +1709,7 @@ function handlePlanGpsFix(pos, easeToZoom16 = false) {
   }
 
   if (typeof speed === 'number' && !Number.isNaN(speed) && speed >= 0) {
-    state.drivingLock.updateSpeed(speed, pos.timestamp || Date.now(), {
+    state.drivingLock.updateSpeed(speed, nowMs, {
       demoMode: state.settings.demoMode,
       passengerMode: state.passengerMode,
       forceLock: state.forceLockParam,
@@ -1750,9 +1905,9 @@ function getStyleBuildOverrides() {
 
 function updateDriveAttributionText(styleId) {
   if (!el.driveAttrib) return;
-  const base = 'OpenFreeMap \u00b7 OpenMapTiles \u00b7 \u00a9 OpenStreetMap contributors';
+  const base = 'OpenFreeMap \u00b7 OpenMapTiles \u00b7 OSRM \u00b7 \u00a9 OpenStreetMap contributors';
   if (state.mapEngine === 'leaflet') {
-    el.driveAttrib.textContent = '\u00a9 OpenStreetMap contributors';
+    el.driveAttrib.textContent = 'OSRM \u00b7 \u00a9 OpenStreetMap contributors';
   } else if (styleId === 'terrain') {
     el.driveAttrib.textContent = `${base} \u00b7 ${AWS_TERRAIN_ATTRIBUTION}`;
   } else {
@@ -2050,7 +2205,13 @@ function initMapLibreMaps(centerLat, centerLng, planZoom) {
       pixelRatio: cappedPixelRatio,
     });
     state.planMap.touchZoomRotate.disableRotation();
-    state.planMap.addControl(new window.maplibregl.AttributionControl({ compact: false }), 'bottom-right');
+    state.planMap.addControl(
+      new window.maplibregl.AttributionControl({
+        compact: false,
+        customAttribution: 'OSRM \u00b7 Photon \u00b7 \u00a9 OpenStreetMap contributors',
+      }),
+      'bottom-right'
+    );
 
     state.planMap.on('click', (e) => {
       if (isDrivingLocked()) return;
@@ -2151,7 +2312,7 @@ function refreshActiveMapStyles() {
 
 function renderMapStylePicker() {
   if (!el.mapStyleStrip) return;
-  el.mapStyleStrip.innerHTML = '';
+  el.mapStyleStrip.replaceChildren();
   const activeId = state.settings.mapStyle || 'gta';
 
   for (const styleEntry of MAP_STYLES) {
@@ -2161,14 +2322,28 @@ function renderMapStylePicker() {
     btn.dataset.styleId = styleEntry.id;
     btn.setAttribute('role', 'radio');
     btn.setAttribute('aria-checked', String(styleEntry.id === activeId));
-    btn.innerHTML = `
-      <img class="map-style-thumb" src="./img/map-styles/${styleEntry.id}.webp" alt="${styleEntry.name} map preview" />
-      <span class="map-style-check" aria-hidden="true">\u2713</span>
-      <div class="map-style-info">
-        <span class="map-style-name">${styleEntry.name}</span>
-        <span class="map-style-desc">${styleEntry.description}</span>
-      </div>
-    `;
+
+    const img = document.createElement('img');
+    img.className = 'map-style-thumb';
+    img.src = `./img/map-styles/${styleEntry.id}.webp`;
+    img.alt = `${styleEntry.name} map preview`;
+
+    const check = document.createElement('span');
+    check.className = 'map-style-check';
+    check.setAttribute('aria-hidden', 'true');
+    check.textContent = '\u2713';
+
+    const info = document.createElement('div');
+    info.className = 'map-style-info';
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'map-style-name';
+    nameSpan.textContent = styleEntry.name;
+    const descSpan = document.createElement('span');
+    descSpan.className = 'map-style-desc';
+    descSpan.textContent = styleEntry.description;
+    info.append(nameSpan, descSpan);
+
+    btn.append(img, check, info);
     btn.addEventListener('click', () => {
       state.settings.mapStyle = styleEntry.id;
       if (state.settings.autoDayNight) {
@@ -2203,9 +2378,12 @@ function renderWaypointMarkers() {
           .addTo(state.planMap);
         state.waypointMarkers.push(marker);
       } else {
+        const badge = document.createElement('div');
+        badge.className = 'wp-badge';
+        badge.textContent = String(idx + 1);
         const icon = L.divIcon({
           className: 'wp-marker-icon',
-          html: `<div class="wp-badge">${idx + 1}</div>`,
+          html: badge,
           iconSize: [28, 28],
           iconAnchor: [14, 14],
         });
@@ -2246,17 +2424,17 @@ async function addWaypointFromMapTap(pt) {
   const timeoutId = setTimeout(() => ctrl.abort(), 1200);
   let resolvedName = `Waypoint ${idx + 1}`;
   try {
-    const url = `https://photon.komoot.io/reverse?lat=${pt.lat}&lon=${pt.lng}&limit=1`;
-    const resp = await fetch(url, { signal: ctrl.signal });
-    if (resp.ok) {
-      const data = await resp.json();
-      const feat = data.features?.[0];
-      if (feat) {
-        resolvedName = formatPhotonDestinationName(feat);
-      }
+    const latQ = Number(pt.lat).toFixed(4);
+    const lngQ = Number(pt.lng).toFixed(4);
+    const url = `https://photon.komoot.io/reverse?lat=${latQ}&lon=${lngQ}&limit=1`;
+    const cacheKey = `rev:${latQ}:${lngQ}`;
+    const { data } = await photonFetcher.fetchJson(url, { cacheKey, signal: ctrl.signal });
+    const feat = data.features?.[0];
+    if (feat) {
+      resolvedName = formatPhotonDestinationName(feat);
     }
   } catch {
-    // Offline or aborted reverse geocode falls back to Waypoint label.
+    // Offline, rate-limited, or aborted reverse geocode falls back to Waypoint label.
   } finally {
     clearTimeout(timeoutId);
     if (state.reverseAbort === ctrl) state.reverseAbort = null;
@@ -2294,11 +2472,11 @@ function formatPhotonSubtitle(props) {
 
 function hideSearchResults() {
   el.searchResults.classList.add('hidden');
-  el.searchResults.innerHTML = '';
+  el.searchResults.replaceChildren();
 }
 
 function renderSearchResults(features) {
-  el.searchResults.innerHTML = '';
+  el.searchResults.replaceChildren();
   if (!features || features.length === 0) {
     hideSearchResults();
     return;
@@ -2356,35 +2534,46 @@ function renderSearchResults(features) {
 }
 
 async function searchDestination(query) {
+  const cleanQuery = String(query || '').trim();
+  if (cleanQuery.length < 3) {
+    hideSearchResults();
+    return;
+  }
   if (state.searchAbort) {
     state.searchAbort.abort();
   }
   state.searchAbort = new AbortController();
 
   const center = state.planMap ? state.planMap.getCenter() : state.origin;
+  const latQ = Number(center.lat).toFixed(3);
+  const lngQ = Number(center.lng).toFixed(3);
   const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(
-    query
-  )}&limit=6&lat=${center.lat}&lon=${center.lng}`;
+    cleanQuery
+  )}&limit=6&lat=${latQ}&lon=${lngQ}`;
+  const cacheKey = `search:${cleanQuery.toLowerCase()}:${latQ}:${lngQ}`;
 
   try {
-    const resp = await fetch(url, { signal: state.searchAbort.signal });
-    if (!resp.ok) throw new Error('Destination search failed.');
-    const data = await resp.json();
+    const { data } = await photonFetcher.fetchJson(url, {
+      cacheKey,
+      signal: state.searchAbort.signal,
+    });
     renderSearchResults(data.features || []);
   } catch (err) {
     if (err.name === 'AbortError') return;
+    if (err.name === 'ApiRateLimitError') {
+      showError(err.message);
+      return;
+    }
     showError('Could not reach Photon destination search. Check network connection.');
   }
 }
 
 async function fetchOsrmWaypoints(waypoints) {
-  const coordsStr = waypoints.map((w) => `${w.lng},${w.lat}`).join(';');
+  const coordsList = waypoints.map((w) => `${Number(w.lng).toFixed(5)},${Number(w.lat).toFixed(5)}`);
+  const coordsStr = coordsList.join(';');
   const url = `https://router.project-osrm.org/route/v1/driving/${coordsStr}?overview=full&geometries=polyline`;
-  const resp = await fetch(url);
-  if (!resp.ok) {
-    throw new Error(`Routing failed (HTTP ${resp.status}).`);
-  }
-  const data = await resp.json();
+  const cacheKey = `osrm:${coordsStr}`;
+  const { data } = await osrmFetcher.fetchJson(url, { cacheKey });
   const geometry = data.routes?.[0]?.geometry;
   if (data.code !== 'Ok' || !geometry) {
     throw new Error(data.message || 'No drivable route found between these waypoints.');
@@ -2559,7 +2748,7 @@ function renderSummaryAndDebug() {
   el.summaryCorners.textContent = String(corners.length);
   el.debugWrap.classList.remove('hidden');
 
-  el.debugList.innerHTML = '';
+  el.debugList.replaceChildren();
   if (corners.length === 0) {
     const li = document.createElement('li');
     li.textContent = 'No corners detected (straight route). Distance calls only.';
@@ -3045,7 +3234,8 @@ function downsampleTrace(rawTrace, fallbackPoints) {
 }
 
 function saveCompletedRoute() {
-  const name = el.finishRouteName.value.trim() || 'Untitled Stage';
+  const rawName = el.finishRouteName.value.trim().slice(0, 60);
+  const name = rawName || 'Untitled Stage';
   const waypointsCopy = state.waypoints.map((w) => ({
     lat: w.lat,
     lng: w.lng,
@@ -3098,14 +3288,16 @@ function speedToTraceColor(t) {
   return `rgb(${r},${g},${b})`;
 }
 
-function buildSpeedTraceSvg(item) {
+function buildSpeedTraceSvgEl(item) {
   const pts =
     Array.isArray(item.trace) && item.trace.length >= 2
       ? item.trace.map((t) => ({ lat: t[0], lng: t[1], speedMps: t[2] || 0 }))
       : (item.waypoints || []).map((w) => ({ lat: w.lat, lng: w.lng, speedMps: item.avgSpeedMps || 16 }));
 
+  const W = 120;
+  const H = 96;
   if (pts.length < 2) {
-    return '<svg viewBox="0 0 120 96"></svg>';
+    return createSvgEl('svg', { viewBox: `0 0 ${W} ${H}` });
   }
 
   const midLat = pts.reduce((s, p) => s + p.lat, 0) / pts.length;
@@ -3132,8 +3324,6 @@ function buildSpeedTraceSvg(item) {
     if (p.speedMps > maxSpd) maxSpd = p.speedMps;
   }
 
-  const W = 120;
-  const H = 96;
   const pad = 14;
   const spanX = Math.max(1e-6, maxX - minX);
   const spanY = Math.max(1e-6, maxY - minY);
@@ -3147,8 +3337,18 @@ function buildSpeedTraceSvg(item) {
     speedMps: p.speedMps,
   }));
 
+  const gridLines = [
+    createSvgEl('line', { x1: 0, y1: 24, x2: W, y2: 24 }),
+    createSvgEl('line', { x1: 0, y1: 48, x2: W, y2: 48 }),
+    createSvgEl('line', { x1: 0, y1: 72, x2: W, y2: 72 }),
+    createSvgEl('line', { x1: 30, y1: 0, x2: 30, y2: H }),
+    createSvgEl('line', { x1: 60, y1: 0, x2: 60, y2: H }),
+    createSvgEl('line', { x1: 90, y1: 0, x2: 90, y2: H }),
+  ];
+  const gridGroup = createSvgEl('g', { opacity: 0.16, stroke: '#ffffff', 'stroke-width': 0.6 }, gridLines);
+
   const hasRange = maxSpd - minSpd >= 4;
-  let segs = '';
+  const segEls = [];
   for (let i = 0; i < mapped.length - 1; i++) {
     const a = mapped[i];
     const b = mapped[i + 1];
@@ -3157,7 +3357,15 @@ function buildSpeedTraceSvg(item) {
       ? (avgSpd - minSpd) / (maxSpd - minSpd)
       : i / Math.max(1, mapped.length - 2);
     const col = speedToTraceColor(t);
-    segs += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${col}" stroke-width="3" stroke-linecap="round"/>`;
+    segEls.push(createSvgEl('line', {
+      x1: a.x.toFixed(1),
+      y1: a.y.toFixed(1),
+      x2: b.x.toFixed(1),
+      y2: b.y.toFixed(1),
+      stroke: col,
+      'stroke-width': 3,
+      'stroke-linecap': 'round',
+    }));
   }
 
   const start = mapped[0];
@@ -3165,28 +3373,31 @@ function buildSpeedTraceSvg(item) {
   const fx = Math.min(W - 14, Math.max(8, end.x));
   const fy = Math.min(H - 6, Math.max(16, end.y));
 
-  return `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
-    <g opacity="0.16" stroke="#ffffff" stroke-width="0.6">
-      <line x1="0" y1="24" x2="${W}" y2="24"/><line x1="0" y1="48" x2="${W}" y2="48"/><line x1="0" y1="72" x2="${W}" y2="72"/>
-      <line x1="30" y1="0" x2="30" y2="${H}"/><line x1="60" y1="0" x2="60" y2="${H}"/><line x1="90" y1="0" x2="90" y2="${H}"/>
-    </g>
-    ${segs}
-    <circle cx="${start.x.toFixed(1)}" cy="${start.y.toFixed(1)}" r="3.5" fill="#38bdf8" stroke="#ffffff" stroke-width="1"/>
-    <g transform="translate(${fx.toFixed(1)}, ${fy.toFixed(1)})">
-      <line x1="0" y1="0" x2="0" y2="-13" stroke="#e5e7eb" stroke-width="1.3"/>
-      <rect x="0" y="-13" width="11" height="7.5" fill="#ffffff" stroke="#111827" stroke-width="0.5"/>
-      <rect x="0" y="-13" width="3.6" height="3.7" fill="#111827"/>
-      <rect x="7.2" y="-13" width="3.8" height="3.7" fill="#111827"/>
-      <rect x="3.6" y="-9.3" width="3.6" height="3.8" fill="#111827"/>
-    </g>
-  </svg>`;
+  const startDot = createSvgEl('circle', {
+    cx: start.x.toFixed(1),
+    cy: start.y.toFixed(1),
+    r: 3.5,
+    fill: '#38bdf8',
+    stroke: '#ffffff',
+    'stroke-width': 1,
+  });
+
+  const flagGroup = createSvgEl('g', { transform: `translate(${fx.toFixed(1)}, ${fy.toFixed(1)})` }, [
+    createSvgEl('line', { x1: 0, y1: 0, x2: 0, y2: -13, stroke: '#e5e7eb', 'stroke-width': 1.3 }),
+    createSvgEl('rect', { x: 0, y: -13, width: 11, height: 7.5, fill: '#ffffff', stroke: '#111827', 'stroke-width': 0.5 }),
+    createSvgEl('rect', { x: 0, y: -13, width: 3.6, height: 3.7, fill: '#111827' }),
+    createSvgEl('rect', { x: 7.2, y: -13, width: 3.8, height: 3.7, fill: '#111827' }),
+    createSvgEl('rect', { x: 3.6, y: -9.3, width: 3.6, height: 3.8, fill: '#111827' }),
+  ]);
+
+  return createSvgEl('svg', { viewBox: `0 0 ${W} ${H}` }, [gridGroup, ...segEls, startDot, flagGroup]);
 }
 
 function renderTimesList() {
   const list = state.savedRoutes;
   el.timesCountText.textContent = `${list.length} Run${list.length === 1 ? '' : 's'}`;
   el.timesEmpty.classList.toggle('hidden', list.length > 0);
-  el.timesList.innerHTML = '';
+  el.timesList.replaceChildren();
 
   // Only real (non-Demo) runs compete for BEST per routeKey.
   const bestByRoute = new Map();
@@ -3281,13 +3492,23 @@ function renderTimesList() {
       for (const c of cells) {
         const cell = document.createElement('div');
         cell.className = 'run-stat-cell';
-        cell.innerHTML = `<span class="stat-label">${c.label}</span><div class="run-stat-val">${c.val}<span class="run-stat-unit">${c.unit}</span></div>`;
+        const lbl = document.createElement('span');
+        lbl.className = 'stat-label';
+        lbl.textContent = c.label;
+        const valEl = document.createElement('div');
+        valEl.className = 'run-stat-val';
+        valEl.append(document.createTextNode(c.val));
+        const unitSpan = document.createElement('span');
+        unitSpan.className = 'run-stat-unit';
+        unitSpan.textContent = c.unit;
+        valEl.appendChild(unitSpan);
+        cell.append(lbl, valEl);
         grid.appendChild(cell);
       }
 
       const traceBox = document.createElement('div');
       traceBox.className = 'run-trace-box';
-      traceBox.innerHTML = buildSpeedTraceSvg(item);
+      traceBox.replaceChildren(buildSpeedTraceSvgEl(item));
 
       body.append(grid, traceBox);
       li.appendChild(body);
@@ -3430,18 +3651,44 @@ function getCallPresentation(call) {
   };
 }
 
-function buildArrowSvg(arrowType, size = 34) {
-  const mirrorX = arrowType.endsWith('left') ? 'transform="scale(-1, 1)" transform-origin="12 12"' : '';
+function buildArrowSvgEl(arrowType, size = 34) {
+  const baseAttrs = {
+    viewBox: '0 0 24 24',
+    width: size,
+    height: size,
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 2.6,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  };
   if (arrowType === 'finish') {
-    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>`;
+    return createSvgEl('svg', baseAttrs, [
+      createSvgEl('path', { d: 'M12 19V5' }),
+      createSvgEl('path', { d: 'M5 12l7-7 7 7' }),
+    ]);
   }
+  const gAttrs = arrowType.endsWith('left')
+    ? { transform: 'scale(-1, 1)', 'transform-origin': '12 12' }
+    : {};
+  let paths;
   if (arrowType.startsWith('hp-')) {
-    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><g ${mirrorX}><path d="M5 19V9a5 5 0 0 1 10 0v9"/><path d="M11 14l4 4 4-4"/></g></svg>`;
+    paths = [
+      createSvgEl('path', { d: 'M5 19V9a5 5 0 0 1 10 0v9' }),
+      createSvgEl('path', { d: 'M11 14l4 4 4-4' }),
+    ];
+  } else if (arrowType.startsWith('jct-') || arrowType.startsWith('sq-')) {
+    paths = [
+      createSvgEl('path', { d: 'M6 19V8h11' }),
+      createSvgEl('path', { d: 'M13 4l4 4-4 4' }),
+    ];
+  } else {
+    paths = [
+      createSvgEl('path', { d: 'M6 19v-5a6 6 0 0 1 6-6h6' }),
+      createSvgEl('path', { d: 'M14 4l4 4-4 4' }),
+    ];
   }
-  if (arrowType.startsWith('jct-') || arrowType.startsWith('sq-')) {
-    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><g ${mirrorX}><path d="M6 19V8h11"/><path d="M13 4l4 4-4 4"/></g></svg>`;
-  }
-  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><g ${mirrorX}><path d="M6 19v-5a6 6 0 0 1 6-6h6"/><path d="M14 4l4 4-4 4"/></g></svg>`;
+  return createSvgEl('svg', baseAttrs, [createSvgEl('g', gAttrs, paths)]);
 }
 
 function getUpcomingTwoCalls(paceNotes, distAlongM) {
@@ -3491,7 +3738,10 @@ function renderMainCornerCard(call, distAlongM) {
   const pres = getCallPresentation(call);
   const swapClass = el.nextCallCard.classList.contains('card-swap') ? ' card-swap' : '';
   el.nextCallCard.className = `pacenote-card smoked-glass ${pres.sevClass}${swapClass}`;
-  el.nextCornerTile.innerHTML = `${buildArrowSvg(pres.arrowType, 34)}<span class="turn-tile-label">${pres.tileLabel}</span>`;
+  const tileLbl = document.createElement('span');
+  tileLbl.className = 'turn-tile-label';
+  tileLbl.textContent = pres.tileLabel;
+  el.nextCornerTile.replaceChildren(buildArrowSvgEl(pres.arrowType, 34), tileLbl);
   el.nextCallDir.textContent = pres.dirLabel;
 
   if (pres.targetKmh !== null) {
@@ -3501,7 +3751,7 @@ function renderMainCornerCard(call, distAlongM) {
     el.nextTargetSpeed.classList.add('hidden');
   }
 
-  el.nextCallMods.innerHTML = '';
+  el.nextCallMods.replaceChildren();
   for (const mod of pres.modifiers) {
     const tag = document.createElement('span');
     tag.className = 'mod-tag';
@@ -3520,14 +3770,16 @@ function renderMainCornerCard(call, distAlongM) {
 function renderAfterCallCard(call, distAlongM) {
   if (!call) {
     el.afterCallCard.className = 'next-pill smoked-glass sev-blue';
-    el.afterCornerChip.innerHTML = '';
+    el.afterCornerChip.replaceChildren();
     el.afterCallText.textContent = '—';
     el.afterCallDist.textContent = '—';
     return;
   }
   const pres = getCallPresentation(call);
   el.afterCallCard.className = `next-pill smoked-glass ${pres.sevClass}`;
-  el.afterCornerChip.innerHTML = `${buildArrowSvg(pres.arrowType, 14)}<span>${pres.tileLabel}</span>`;
+  const chipLbl = document.createElement('span');
+  chipLbl.textContent = pres.tileLabel;
+  el.afterCornerChip.replaceChildren(buildArrowSvgEl(pres.arrowType, 14), chipLbl);
   el.afterCallText.textContent = pres.modifiers.length
     ? `${pres.dirLabel} ${pres.modifiers.join(' ')}`
     : pres.dirLabel;
@@ -3569,11 +3821,11 @@ function renderCallRibbon(paceNotes, distAlongM) {
   if (!el.callRibbon) return;
   if (state.settings.showCallText === false) {
     el.callRibbon.classList.add('hidden');
-    el.callRibbon.innerHTML = '';
+    el.callRibbon.replaceChildren();
     return;
   }
   const chips = buildUpcomingCallChips(paceNotes, distAlongM);
-  el.callRibbon.innerHTML = '';
+  el.callRibbon.replaceChildren();
   for (const ch of chips) {
     const span = document.createElement('span');
     span.className = `call-ribbon-chip ${ch.sevClass}`;
@@ -3589,7 +3841,10 @@ function renderWindscreenHud(first, second, info, spd) {
   const p1 = getCallPresentation(first);
   if (el.wsMainTile) {
     el.wsMainTile.className = `ws-main-tile ${p1.sevClass}`;
-    el.wsMainTile.innerHTML = `${buildArrowSvg(p1.arrowType, 44)}<span class="ws-sev-num">${p1.tileLabel}</span>`;
+    const numSpan = document.createElement('span');
+    numSpan.className = 'ws-sev-num';
+    numSpan.textContent = p1.tileLabel;
+    el.wsMainTile.replaceChildren(buildArrowSvgEl(p1.arrowType, 44), numSpan);
   }
   if (el.wsMainDist) {
     const d1 = Math.max(0, (first?.entryDist || 0) - info.distAlongM);
@@ -3601,7 +3856,9 @@ function renderWindscreenHud(first, second, info, spd) {
     el.wsNextGroup?.classList.remove('hidden');
     if (el.wsNextGroup) el.wsNextGroup.className = `ws-next-group ${p2.sevClass}`;
     if (el.wsNextTile) {
-      el.wsNextTile.innerHTML = `${buildArrowSvg(p2.arrowType, 22)}<span>${p2.tileLabel}</span>`;
+      const nextLbl = document.createElement('span');
+      nextLbl.textContent = p2.tileLabel;
+      el.wsNextTile.replaceChildren(buildArrowSvgEl(p2.arrowType, 22), nextLbl);
     }
     if (el.wsNextDist) {
       const d2 = Math.max(0, second.entryDist - info.distAlongM);
@@ -3625,11 +3882,18 @@ function renderWindscreenHud(first, second, info, spd) {
       600,
       state.settings.routeColorMode === 'orange' ? 'orange' : 'difficulty'
     );
-    const svgParts = paths.map(
-      (seg) => `<path d="${seg.d}" stroke="${seg.color}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`
+    const svgNodes = paths.map((seg) =>
+      createSvgEl('path', {
+        d: seg.d,
+        stroke: seg.color,
+        'stroke-width': 4,
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+        fill: 'none',
+      })
     );
-    svgParts.push('<polygon points="120,173 113,189 120,185 127,189" fill="#ffffff"/>');
-    el.wsRouteSvg.innerHTML = svgParts.join('');
+    svgNodes.push(createSvgEl('polygon', { points: '120,173 113,189 120,185 127,189', fill: '#ffffff' }));
+    el.wsRouteSvg.replaceChildren(...svgNodes);
   }
 }
 
@@ -3835,6 +4099,9 @@ function bindEvents() {
   el.checkVoiceChip?.addEventListener('click', () => testVoice('right three, eighty, left five tightens to two'));
   el.testVoiceBtn?.addEventListener('click', () => testVoice());
   el.exportLogBtn?.addEventListener('click', exportLatestDriveLog);
+  el.exportLogCancelBtn?.addEventListener('click', () => el.exportLogModal?.classList.add('hidden'));
+  el.exportLogConfirmBtn?.addEventListener('click', performDriveLogDownload);
+  el.deleteLogsBtn?.addEventListener('click', deleteAllDriveLogs);
   el.showTutorialBtn?.addEventListener('click', () => openTutorial(0));
   el.creditsBtn?.addEventListener('click', () => el.creditsModal?.classList.remove('hidden'));
   el.creditsCloseBtn?.addEventListener('click', () => el.creditsModal?.classList.add('hidden'));
@@ -3893,7 +4160,7 @@ function bindEvents() {
     if (isDrivingLocked()) return;
     clearTimeout(state.searchTimer);
     const query = el.destInput.value.trim();
-    if (query.length < 2) {
+    if (query.length < 3) {
       hideSearchResults();
       return;
     }
@@ -4128,7 +4395,15 @@ function bindEvents() {
       }
     } else {
       stopPlanGpsWatch();
+      stopBackgroundLockMonitor();
+      stopActiveRecognition();
     }
+  });
+
+  window.addEventListener('pagehide', () => {
+    stopPlanGpsWatch();
+    stopBackgroundLockMonitor();
+    stopActiveRecognition();
   });
 
   if (isSpeechSupported()) {
@@ -4172,7 +4447,6 @@ function bootstrap() {
   renderTimesList();
   registerServiceWorker();
   initMapsAndSearch();
-  startBackgroundLockMonitor();
 }
 
 try {
