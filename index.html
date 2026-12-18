@@ -384,6 +384,10 @@
               <button id="export-log-btn" class="btn-secondary-pill" type="button">Export drive log</button>
             </div>
             <div class="setting-row">
+              <span>Tutorial</span>
+              <button id="show-tutorial-btn" class="btn-secondary-pill" type="button">Show tutorial again</button>
+            </div>
+            <div class="setting-row">
               <span>App Version</span>
               <span id="app-version-label" class="version-label">v1.6.0</span>
             </div>
@@ -713,6 +717,26 @@
         </div>
         <footer class="modal-footer">
           <button id="disclaimer-accept" class="btn btn-primary">I Understand</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- FIRST-RUN TUTORIAL MODAL -->
+    <div id="tutorial-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="tut-title">
+      <div class="modal-card smoked-glass tut-card">
+        <div class="tut-top">
+          <span id="tut-step-label" class="tut-step-label">1 / 4</span>
+          <div class="tut-progress-track" aria-hidden="true">
+            <div id="tut-progress-fill" class="tut-progress-fill"></div>
+          </div>
+          <button id="tut-skip-btn" class="btn-link tut-skip" type="button">Skip</button>
+        </div>
+        <div id="tut-svg-wrap" class="tut-svg-wrap" aria-hidden="true"></div>
+        <h2 id="tut-title" class="tut-title">Plan your stage</h2>
+        <p id="tut-body" class="disclaimer-text"></p>
+        <footer class="modal-footer modal-footer-split">
+          <button id="tut-back-btn" class="btn btn-secondary-pill" type="button">Back</button>
+          <button id="tut-next-btn" class="btn btn-primary" type="button">Next</button>
         </footer>
       </div>
     </div>

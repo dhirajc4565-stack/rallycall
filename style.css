@@ -2452,3 +2452,60 @@ body.oled-mode .countdown-overlay {
   .ws-route-svg { max-height: 150px; }
   .ws-timer { font-size: 2rem; }
 }
+
+/* Stage E: First-Run Tutorial Modal */
+.tut-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tut-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tut-step-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tut-progress-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.tut-progress-fill {
+  height: 100%;
+  width: 25%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.tut-skip {
+  font-size: 0.82rem;
+}
+
+.tut-svg-wrap {
+  height: 132px;
+  border-radius: 14px;
+  background: rgba(6, 9, 17, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: grid;
+  place-items: center;
+}
+
+.tut-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: #ffffff;
+}

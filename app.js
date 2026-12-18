@@ -35,6 +35,7 @@ import {
 const APP_VERSION = 'v1.6.0 (build 20261217.3)';
 const STORAGE_SETTINGS_KEY = 'rallycall_settings_v1';
 const STORAGE_DISCLAIMER_KEY = 'rallycall_disclaimer_v1';
+const STORAGE_TUTORIAL_KEY = 'rallycall_tutorial_v1';
 const STORAGE_SAVED_ROUTES_KEY = 'rallycall_saved_routes_v1';
 const STORAGE_DRIVE_LOGS_KEY = 'rallycall_drive_logs_v1';
 
@@ -307,6 +308,16 @@ const el = {
   passengerConfirmBtn: document.getElementById('passenger-confirm-btn'),
   disclaimerModal: document.getElementById('disclaimer-modal'),
   disclaimerAccept: document.getElementById('disclaimer-accept'),
+  showTutorialBtn: document.getElementById('show-tutorial-btn'),
+  tutorialModal: document.getElementById('tutorial-modal'),
+  tutStepLabel: document.getElementById('tut-step-label'),
+  tutProgressFill: document.getElementById('tut-progress-fill'),
+  tutSvgWrap: document.getElementById('tut-svg-wrap'),
+  tutTitle: document.getElementById('tut-title'),
+  tutBody: document.getElementById('tut-body'),
+  tutSkipBtn: document.getElementById('tut-skip-btn'),
+  tutBackBtn: document.getElementById('tut-back-btn'),
+  tutNextBtn: document.getElementById('tut-next-btn'),
 };
 
 function loadSettings() {
@@ -903,15 +914,98 @@ function speakWebSpeechFallback(text) {
   });
 }
 
+const TUTORIAL_STEPS = [
+  {
+    title: 'Plan your stage',
+    body: 'Plan your stage: search, use the mic, or tap the map to add points, then Calculate.',
+    svg: `<svg viewBox="0 0 180 100" width="160" height="90" fill="none">
+      <rect x="18" y="10" width="144" height="80" rx="12" fill="#131a29" stroke="#2d3648" stroke-width="1.5"/>
+      <path d="M40 68 Q75 40 96 52 T138 28" stroke="#ff5a00" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="40" cy="68" r="7" fill="#e85d04" stroke="#fff" stroke-width="2"/>
+      <circle cx="138" cy="28" r="7" fill="#e85d04" stroke="#fff" stroke-width="2"/>
+      <circle cx="34" cy="25" r="8" fill="#1f2937"/><path d="M34 21v5m0 3v1" stroke="#e85d04" stroke-width="2" stroke-linecap="round"/>
+    </svg>`,
+  },
+  {
+    title: 'Keep screen awake',
+    body: 'Start the stage and keep the screen on and RallyCall open.',
+    svg: `<svg viewBox="0 0 180 100" width="160" height="90" fill="none">
+      <rect x="64" y="10" width="52" height="80" rx="10" fill="#131a29" stroke="#e85d04" stroke-width="2"/>
+      <circle cx="90" cy="50" r="14" fill="#e85d04"/>
+      <polygon points="86,43 99,50 86,57" fill="#fff"/>
+      <path d="M44 34 L50 38 M40 50 L48 50 M136 34 L130 38 M140 50 L132 50" stroke="#ffd60a" stroke-width="2.5" stroke-linecap="round"/>
+    </svg>`,
+  },
+  {
+    title: 'Pace note scale',
+    body: 'Listen for calls: Right 3, 80, Left 5. 1 is tight, 6 is flat.',
+    svg: `<svg viewBox="0 0 180 100" width="160" height="90" fill="none">
+      <rect x="20" y="20" width="22" height="22" rx="6" fill="#ff3b30"/><text x="31" y="35" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">1</text>
+      <rect x="52" y="20" width="22" height="22" rx="6" fill="#ffd60a"/><text x="63" y="35" text-anchor="middle" fill="#000" font-size="12" font-weight="800">3</text>
+      <rect x="84" y="20" width="22" height="22" rx="6" fill="#34c759"/><text x="95" y="35" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">6</text>
+      <path d="M126 36 C134 26 134 40 142 24 C148 16 154 44 160 30" stroke="#4aa3ff" stroke-width="3" stroke-linecap="round"/>
+      <text x="90" y="72" text-anchor="middle" fill="#dfe4ec" font-size="12" font-weight="700">Right 3 · 80 · Left 5</text>
+    </svg>`,
+  },
+  {
+    title: 'Drive safely',
+    body: 'Safety: for passengers and fun; the driver must not use the phone while driving. Typing locks when you move.',
+    svg: `<svg viewBox="0 0 180 100" width="160" height="90" fill="none">
+      <path d="M90 14 L126 28 V52 C126 70 108 82 90 88 C72 82 54 70 54 52 V28 Z" fill="#131a29" stroke="#e85d04" stroke-width="2.5"/>
+      <rect x="78" y="46" width="24" height="20" rx="4" fill="#e85d04"/>
+      <path d="M83 46 V40 A7 7 0 0 1 97 40 V46" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
+    </svg>`,
+  },
+];
+
+let tutorialStepIndex = 0;
+
+function renderTutorialStep() {
+  const step = TUTORIAL_STEPS[tutorialStepIndex] || TUTORIAL_STEPS[0];
+  if (el.tutStepLabel) el.tutStepLabel.textContent = `${tutorialStepIndex + 1} / ${TUTORIAL_STEPS.length}`;
+  if (el.tutProgressFill) el.tutProgressFill.style.width = `${((tutorialStepIndex + 1) / TUTORIAL_STEPS.length) * 100}%`;
+  if (el.tutSvgWrap) el.tutSvgWrap.innerHTML = step.svg;
+  if (el.tutTitle) el.tutTitle.textContent = step.title;
+  if (el.tutBody) el.tutBody.textContent = step.body;
+  if (el.tutBackBtn) {
+    el.tutBackBtn.disabled = tutorialStepIndex === 0;
+    el.tutBackBtn.style.visibility = tutorialStepIndex === 0 ? 'hidden' : 'visible';
+  }
+  if (el.tutNextBtn) {
+    el.tutNextBtn.textContent = tutorialStepIndex === TUTORIAL_STEPS.length - 1 ? 'Done' : 'Next';
+  }
+}
+
+function openTutorial(startIndex = 0) {
+  tutorialStepIndex = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, startIndex));
+  renderTutorialStep();
+  el.tutorialModal?.classList.remove('hidden');
+}
+
+function closeTutorial(markDone = true) {
+  if (markDone) {
+    try {
+      localStorage.setItem(STORAGE_TUTORIAL_KEY, 'true');
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+  el.tutorialModal?.classList.add('hidden');
+}
+
 function initDisclaimer() {
   let accepted = false;
+  let tutSeen = false;
   try {
     accepted = localStorage.getItem(STORAGE_DISCLAIMER_KEY) === 'true';
+    tutSeen = localStorage.getItem(STORAGE_TUTORIAL_KEY) === 'true';
   } catch {
     accepted = false;
   }
   if (!accepted) {
     el.disclaimerModal.classList.remove('hidden');
+  } else if (!tutSeen) {
+    openTutorial(0);
   }
   el.disclaimerAccept.addEventListener('click', () => {
     try {
@@ -920,6 +1014,11 @@ function initDisclaimer() {
       // Ignore storage errors.
     }
     el.disclaimerModal.classList.add('hidden');
+    try {
+      if (localStorage.getItem(STORAGE_TUTORIAL_KEY) !== 'true') {
+        openTutorial(0);
+      }
+    } catch {}
   });
 }
 
@@ -3731,6 +3830,22 @@ function bindEvents() {
   el.checkVoiceChip?.addEventListener('click', () => testVoice('right three, eighty, left five tightens to two'));
   el.testVoiceBtn?.addEventListener('click', () => testVoice());
   el.exportLogBtn?.addEventListener('click', exportLatestDriveLog);
+  el.showTutorialBtn?.addEventListener('click', () => openTutorial(0));
+  el.tutSkipBtn?.addEventListener('click', () => closeTutorial(true));
+  el.tutBackBtn?.addEventListener('click', () => {
+    if (tutorialStepIndex > 0) {
+      tutorialStepIndex--;
+      renderTutorialStep();
+    }
+  });
+  el.tutNextBtn?.addEventListener('click', () => {
+    if (tutorialStepIndex < TUTORIAL_STEPS.length - 1) {
+      tutorialStepIndex++;
+      renderTutorialStep();
+    } else {
+      closeTutorial(true);
+    }
+  });
 
   for (const btn of el.navButtons) {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
