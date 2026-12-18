@@ -32,7 +32,7 @@ import {
   buildHeadingUpRouteSvgPaths,
 } from './styles/make-style.js';
 
-const APP_VERSION = 'v1.6.0 (build 20261217.3)';
+const APP_VERSION = 'v1.7.0 (build 20261218.1)';
 const STORAGE_SETTINGS_KEY = 'rallycall_settings_v1';
 const STORAGE_DISCLAIMER_KEY = 'rallycall_disclaimer_v1';
 const STORAGE_TUTORIAL_KEY = 'rallycall_tutorial_v1';
@@ -1134,9 +1134,10 @@ function exportLatestDriveLog() {
 
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
+  const hadController = Boolean(navigator.serviceWorker.controller);
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!refreshing) {
+    if (hadController && !refreshing) {
       refreshing = true;
       window.location.reload();
     }

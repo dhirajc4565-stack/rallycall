@@ -1,7 +1,8 @@
-const CACHE_NAME = 'rallycall-v14';
+const CACHE_NAME = 'rallycall-v15';
 const APP_SHELL = [
   './',
   './index.html',
+  './privacy.html',
   './style.css',
   './app.js',
   './corners.js',
@@ -27,7 +28,6 @@ self.addEventListener('install', (event) => {
       .then((cache) => Promise.allSettled(APP_SHELL.map((url) => cache.add(url))))
       .catch(() => {})
   );
-  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
