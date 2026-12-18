@@ -2154,3 +2154,82 @@ body.oled-mode .countdown-overlay {
   color: #fbbf24;
   line-height: 1.35;
 }
+
+/* Stage A: Blue Dot, GPS Button States & Weak GPS Chip */
+.status-chip-warn {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fcd34d;
+}
+
+.gps-orb {
+  color: var(--muted);
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.gps-orb[data-gps-state="located"] {
+  border-color: #1a73e8;
+  color: #60a5fa;
+}
+
+.gps-orb[data-gps-state="following"] {
+  background: #1a73e8;
+  border-color: #ffffff;
+  color: #ffffff;
+}
+
+.builder-btns {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.blue-dot-wrap {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  pointer-events: none;
+}
+
+.blue-dot-halo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(26, 115, 232, 0.28);
+  transform: translate(-50%, -50%) scale(0.75);
+  animation: blueDotPulse 2.4s ease-out infinite;
+}
+
+@keyframes blueDotPulse {
+  0% { transform: translate(-50%, -50%) scale(0.65); opacity: 0.6; }
+  75% { transform: translate(-50%, -50%) scale(1.25); opacity: 0; }
+  100% { transform: translate(-50%, -50%) scale(1.25); opacity: 0; }
+}
+
+.blue-dot-cone {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  transform: translate(-50%, -50%) rotate(0deg);
+  pointer-events: none;
+}
+
+.blue-dot-cone.hidden {
+  display: none;
+}
+
+.blue-dot-core {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #1a73e8;
+  border: 3px solid #ffffff;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+}

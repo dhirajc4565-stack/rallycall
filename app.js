@@ -98,6 +98,14 @@ const state = {
   waypoints: [],
   origin: { lat: 37.7749, lng: -122.4194 },
   hasGpsOrigin: false,
+  gpsState: 'off',
+  gpsGranted: false,
+  gpsAccuracyM: null,
+  gpsHeadingDeg: null,
+  planWatchId: null,
+  blueDotMarker: null,
+  blueDotEl: null,
+  leafletAccuracyCircle: null,
   routeLabel: '',
   analysis: null,
   paceNotes: [],
@@ -159,6 +167,7 @@ const el = {
   destInput: document.getElementById('destination-input'),
   micSearchBtn: document.getElementById('mic-search-btn'),
   drivingLockChip: document.getElementById('driving-lock-chip'),
+  weakGpsChip: document.getElementById('weak-gps-chip'),
   voiceTipChip: document.getElementById('voice-tip-chip'),
   searchResults: document.getElementById('search-results'),
   mapPlaceholder: document.getElementById('map-placeholder'),
@@ -168,6 +177,7 @@ const el = {
   planZoomOut: document.getElementById('plan-zoom-out'),
   gpsOrbBtn: document.getElementById('gps-orb-btn'),
   wpCountPill: document.getElementById('waypoint-count-pill'),
+  startHereBtn: document.getElementById('start-here-btn'),
   undoWpBtn: document.getElementById('undo-wp-btn'),
   calcRouteBtn: document.getElementById('calc-route-btn'),
   summaryDist: document.getElementById('summary-distance'),
@@ -524,8 +534,14 @@ function switchTab(tab) {
   }
   if (tab === 'plan' && state.planMap) {
     requestAnimationFrame(() => resizeMap(state.planMap));
-  } else if (tab === 'times') {
-    renderTimesList();
+    if (state.gpsGranted && !state.isDriving && !document.hidden) {
+      startPlanGpsWatch();
+    }
+  } else {
+    stopPlanGpsWatch();
+    if (tab === 'times') {
+      renderTimesList();
+    }
   }
 }
 
@@ -664,6 +680,10 @@ function applyDrivingLockUI() {
   el.undoWpBtn.disabled = locked || count === 0;
   el.calcRouteBtn.disabled = locked || count < 2;
 
+  if (el.startHereBtn) {
+    el.startHereBtn.disabled = false;
+  }
+
   const settingsControls = el.settingsScreen?.querySelectorAll('input, select, button');
   if (settingsControls) {
     for (const ctrl of settingsControls) {
@@ -673,52 +693,56 @@ function applyDrivingLockUI() {
 }
 
 function startBackgroundLockMonitor() {
-  if (!navigator.geolocation || state.lockWatchId !== null) return;
-  state.lockWatchId = navigator.geolocation.watchPosition(
-    (pos) => {
-      if (state.isDriving) return;
-      const acc = pos.coords.accuracy;
-      if (typeof acc === 'number' && acc > 50) return;
+  if (!navigator.geolocation || !navigator.permissions?.query || state.lockWatchId !== null) return;
+  navigator.permissions
+    .query({ name: 'geolocation' })
+    .then((status) => {
+      if (status.state !== 'granted' || state.lockWatchId !== null) return;
+      state.lockWatchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (state.isDriving) return;
+          const acc = pos.coords.accuracy;
+          if (typeof acc === 'number' && acc > 50) return;
 
-      const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-      const nowMs = pos.timestamp || Date.now();
-      let speedMps = pos.coords.speed;
-      if (speedMps === null || speedMps === undefined || Number.isNaN(speedMps) || speedMps < 0) {
-        if (state.lockLastPos && state.lockLastTs && nowMs > state.lockLastTs) {
-          const dt = (nowMs - state.lockLastTs) / 1000;
-          if (dt >= 0.3) {
-            const toRad = Math.PI / 180;
-            const dLat = (coords.lat - state.lockLastPos.lat) * toRad;
-            const dLng = (coords.lng - state.lockLastPos.lng) * toRad;
-            const a =
-              Math.sin(dLat / 2) ** 2 +
-              Math.cos(state.lockLastPos.lat * toRad) *
-                Math.cos(coords.lat * toRad) *
-                Math.sin(dLng / 2) ** 2;
-            const dist = 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)));
-            speedMps = dist / dt;
-          } else {
-            speedMps = 0;
+          const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          const nowMs = pos.timestamp || Date.now();
+          let speedMps = pos.coords.speed;
+          if (speedMps === null || speedMps === undefined || Number.isNaN(speedMps) || speedMps < 0) {
+            if (state.lockLastPos && state.lockLastTs && nowMs > state.lockLastTs) {
+              const dt = (nowMs - state.lockLastTs) / 1000;
+              if (dt >= 0.3) {
+                const toRad = Math.PI / 180;
+                const dLat = (coords.lat - state.lockLastPos.lat) * toRad;
+                const dLng = (coords.lng - state.lockLastPos.lng) * toRad;
+                const a =
+                  Math.sin(dLat / 2) ** 2 +
+                  Math.cos(state.lockLastPos.lat * toRad) *
+                    Math.cos(coords.lat * toRad) *
+                    Math.sin(dLng / 2) ** 2;
+                const dist = 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)));
+                speedMps = dist / dt;
+              } else {
+                speedMps = 0;
+              }
+            } else {
+              speedMps = 0;
+            }
           }
-        } else {
-          speedMps = 0;
-        }
-      }
-      state.lockLastPos = coords;
-      state.lockLastTs = nowMs;
+          state.lockLastPos = coords;
+          state.lockLastTs = nowMs;
 
-      state.drivingLock.updateSpeed(speedMps, nowMs, {
-        demoMode: state.settings.demoMode,
-        passengerMode: state.passengerMode,
-        forceLock: state.forceLockParam,
-      });
-      applyDrivingLockUI();
-    },
-    () => {
-      // Ignore background monitor errors; Plan screen remains usable.
-    },
-    { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
-  );
+          state.drivingLock.updateSpeed(speedMps, nowMs, {
+            demoMode: state.settings.demoMode,
+            passengerMode: state.passengerMode,
+            forceLock: state.forceLockParam,
+          });
+          applyDrivingLockUI();
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+      );
+    })
+    .catch(() => {});
 }
 
 function renderVoicePicker() {
@@ -1220,38 +1244,249 @@ function initVoiceSearch() {
   el.voiceAltsCloseBtn?.addEventListener('click', closeVoiceOverlay);
 }
 
-function centerPlanOnGps(zoomLevel = 15) {
+function updateGpsButtonUI() {
+  if (!el.gpsOrbBtn) return;
+  el.gpsOrbBtn.dataset.gpsState = state.gpsState;
+}
+
+function updateWeakGpsChip(accM) {
+  if (!el.weakGpsChip) return;
+  el.weakGpsChip.classList.toggle('hidden', !(typeof accM === 'number' && accM > 100));
+}
+
+function buildGeoJsonCircle(lng, lat, radiusM, steps = 48) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(radiusM) || radiusM <= 0) {
+    return { type: 'FeatureCollection', features: [] };
+  }
+  const earthR = 6371000;
+  const latRad = (lat * Math.PI) / 180;
+  const dLat = radiusM / earthR;
+  const dLng = dLat / Math.max(0.05, Math.cos(latRad));
+  const ring = [];
+  for (let i = 0; i <= steps; i++) {
+    const a = (i * 2 * Math.PI) / steps;
+    ring.push([
+      lng + (dLng * Math.cos(a) * 180) / Math.PI,
+      lat + (dLat * Math.sin(a) * 180) / Math.PI,
+    ]);
+  }
+  return {
+    type: 'FeatureCollection',
+    features: [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [ring] } }],
+  };
+}
+
+function ensureBlueDotElement() {
+  if (state.blueDotEl) return state.blueDotEl;
+  const wrap = document.createElement('div');
+  wrap.className = 'blue-dot-wrap';
+  wrap.innerHTML = `
+    <div class="blue-dot-halo"></div>
+    <svg class="blue-dot-cone hidden" viewBox="0 0 48 48" aria-hidden="true">
+      <defs>
+        <linearGradient id="coneGrad" x1="0" y1="1" x2="0" y2="0">
+          <stop offset="0%" stop-color="#1a73e8" stop-opacity="0.55"/>
+          <stop offset="100%" stop-color="#1a73e8" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <path d="M24 24 L13 3 Q24 0 35 3 Z" fill="url(#coneGrad)"/>
+    </svg>
+    <div class="blue-dot-core"></div>
+  `;
+  state.blueDotEl = wrap;
+  return wrap;
+}
+
+function syncBlueDotOverlay() {
+  if (!state.planMap || !state.hasGpsOrigin) return;
+  const { lat, lng } = state.origin;
+  const accM = Number.isFinite(state.gpsAccuracyM) ? state.gpsAccuracyM : 15;
+
+  const dotEl = ensureBlueDotElement();
+  const coneEl = dotEl.querySelector('.blue-dot-cone');
+  if (coneEl) {
+    if (Number.isFinite(state.gpsHeadingDeg) && !Number.isNaN(state.gpsHeadingDeg)) {
+      coneEl.classList.remove('hidden');
+      coneEl.style.transform = `translate(-50%, -50%) rotate(${state.gpsHeadingDeg}deg)`;
+    } else {
+      coneEl.classList.add('hidden');
+    }
+  }
+
+  if (state.mapEngine === 'maplibre') {
+    const circleGeo = buildGeoJsonCircle(lng, lat, accM);
+    const src = state.planMap.getSource?.('rally-user-accuracy');
+    if (src) {
+      src.setData(circleGeo);
+    }
+    if (!state.blueDotMarker) {
+      state.blueDotMarker = new window.maplibregl.Marker({ element: dotEl })
+        .setLngLat([lng, lat])
+        .addTo(state.planMap);
+    } else {
+      state.blueDotMarker.setLngLat([lng, lat]);
+    }
+  } else {
+    if (!state.leafletAccuracyCircle) {
+      state.leafletAccuracyCircle = L.circle([lat, lng], {
+        radius: accM,
+        fillColor: '#1a73e8',
+        fillOpacity: 0.15,
+        stroke: false,
+      }).addTo(state.planMap);
+    } else {
+      state.leafletAccuracyCircle.setLatLng([lat, lng]);
+      state.leafletAccuracyCircle.setRadius(accM);
+    }
+    if (!state.blueDotMarker) {
+      const icon = L.divIcon({
+        className: 'wp-marker-icon',
+        html: dotEl.outerHTML,
+        iconSize: [48, 48],
+        iconAnchor: [24, 24],
+      });
+      state.blueDotMarker = L.marker([lat, lng], { icon, interactive: false }).addTo(state.planMap);
+    } else {
+      state.blueDotMarker.setLatLng([lat, lng]);
+    }
+  }
+}
+
+function handlePlanGpsFix(pos, easeToZoom16 = false) {
+  hideError();
+  state.gpsGranted = true;
+  const acc = pos.coords.accuracy;
+  state.gpsAccuracyM = typeof acc === 'number' ? acc : 15;
+  state.origin = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+  state.hasGpsOrigin = true;
+
+  const heading = pos.coords.heading;
+  const speed = pos.coords.speed;
+  const moving = (typeof speed === 'number' && !Number.isNaN(speed) && speed > 0.5) || (speed == null && typeof heading === 'number' && !Number.isNaN(heading));
+  state.gpsHeadingDeg = moving && typeof heading === 'number' && !Number.isNaN(heading) ? heading : null;
+
+  updateWeakGpsChip(acc);
+  if (typeof acc === 'number' && acc > 1000) {
+    updatePreDriveGpsChip('none', acc);
+    showError('Precise location is off. Turn on Precise Location for your browser in phone settings.');
+  } else {
+    updatePreDriveGpsChip(acc < 20 ? 'good' : acc <= 50 ? 'weak' : 'none', acc);
+  }
+
+  if (typeof speed === 'number' && !Number.isNaN(speed) && speed >= 0) {
+    state.drivingLock.updateSpeed(speed, pos.timestamp || Date.now(), {
+      demoMode: state.settings.demoMode,
+      passengerMode: state.passengerMode,
+      forceLock: state.forceLockParam,
+    });
+    applyDrivingLockUI();
+  }
+
+  if (state.gpsState === 'off') {
+    state.gpsState = 'located';
+  }
+  updateGpsButtonUI();
+  syncBlueDotOverlay();
+
+  if (easeToZoom16 || state.gpsState === 'following') {
+    setMapPosition(state.planMap, state.origin.lat, state.origin.lng, easeToZoom16 ? 16 : (state.planMap?.getZoom?.() || 16), true);
+  }
+  if (state.settings.autoDayNight) {
+    refreshActiveMapStyles();
+  }
+}
+
+function handlePlanGpsError(err) {
+  updatePreDriveGpsChip('none');
+  if (err?.code === 1) {
+    stopPlanGpsWatch();
+    state.gpsGranted = false;
+    state.gpsState = 'off';
+    updateGpsButtonUI();
+    showError('Location access blocked. Tap the lock icon in your browser address bar, allow Location, and try again.');
+    return;
+  }
+  showError('Could not acquire GPS position.');
+}
+
+function stopPlanGpsWatch() {
+  if (state.planWatchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(state.planWatchId);
+    state.planWatchId = null;
+  }
+}
+
+function startPlanGpsWatch() {
+  if (!navigator.geolocation || state.planWatchId !== null) return;
+  if (state.activeTab !== 'plan' || state.isDriving || document.hidden) return;
+  state.planWatchId = navigator.geolocation.watchPosition(
+    (pos) => handlePlanGpsFix(pos, false),
+    (err) => handlePlanGpsError(err),
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+  );
+}
+
+function handleGpsOrbTap() {
   if (!navigator.geolocation) {
     updatePreDriveGpsChip('none');
     showError('Geolocation is not supported by this browser.');
     return;
   }
+  if (state.gpsState === 'following' && state.hasGpsOrigin) {
+    state.gpsState = 'located';
+    updateGpsButtonUI();
+    return;
+  }
+  if (state.gpsState === 'located' && state.hasGpsOrigin) {
+    state.gpsState = 'following';
+    updateGpsButtonUI();
+    setMapPosition(state.planMap, state.origin.lat, state.origin.lng, 16, true);
+    startPlanGpsWatch();
+    return;
+  }
+
   navigator.geolocation.getCurrentPosition(
     (pos) => {
-      hideError();
-      const acc = pos.coords.accuracy;
-      if (typeof acc === 'number' && acc > 1000) {
-        updatePreDriveGpsChip('none', acc);
-        showError('Precise location is off. Turn on Precise Location for your browser in phone settings.');
-      } else {
-        updatePreDriveGpsChip(acc < 20 ? 'good' : acc <= 50 ? 'weak' : 'none', acc);
-      }
-      state.origin = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-      state.hasGpsOrigin = true;
-      setMapPosition(state.planMap, state.origin.lat, state.origin.lng, zoomLevel, true);
-      setMapPosition(state.driveMap, state.origin.lat, state.origin.lng, 16.5, false);
-      if (state.settings.autoDayNight) {
-        refreshActiveMapStyles();
-      }
+      state.gpsState = 'following';
+      handlePlanGpsFix(pos, true);
+      startPlanGpsWatch();
     },
-    (err) => {
-      updatePreDriveGpsChip('none');
-      const msg =
-        err.code === 1
-          ? 'GPS access is blocked. Allow location access or tap Try Demo.'
-          : 'Could not acquire GPS position.';
-      showError(msg);
+    (err) => handlePlanGpsError(err),
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+  );
+}
+
+function insertCurrentLocationAsStart(lat, lng) {
+  cancelDestinationAnnounce();
+  hideError();
+  const startWp = { lat, lng, name: 'Current location', isCurrentLocation: true };
+  if (state.waypoints[0]?.isCurrentLocation) {
+    state.waypoints[0] = startWp;
+  } else {
+    state.waypoints.unshift(startWp);
+  }
+  invalidateCalculatedRoute();
+  renderWaypointMarkers();
+  setMapPosition(state.planMap, lat, lng, Math.max(15, state.planMap?.getZoom?.() || 16), true);
+}
+
+function handleStartFromHere() {
+  if (state.hasGpsOrigin) {
+    insertCurrentLocationAsStart(state.origin.lat, state.origin.lng);
+    return;
+  }
+  if (!navigator.geolocation) {
+    showError('Geolocation is not supported by this browser.');
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      state.gpsState = 'located';
+      handlePlanGpsFix(pos, false);
+      startPlanGpsWatch();
+      insertCurrentLocationAsStart(pos.coords.latitude, pos.coords.longitude);
     },
+    (err) => handlePlanGpsError(err),
     { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
   );
 }
@@ -1353,6 +1588,14 @@ function getDriveCameraPadding() {
 function destroyMaps() {
   for (const m of state.waypointMarkers) m.remove();
   state.waypointMarkers = [];
+  if (state.blueDotMarker) {
+    try { state.blueDotMarker.remove(); } catch {}
+    state.blueDotMarker = null;
+  }
+  if (state.leafletAccuracyCircle) {
+    try { state.leafletAccuracyCircle.remove(); } catch {}
+    state.leafletAccuracyCircle = null;
+  }
   clearRouteOverlays();
   if (state.planMap) {
     try { state.planMap.remove(); } catch {}
@@ -1512,6 +1755,21 @@ function syncMapLibreOverlays(map, styleId, isDrive) {
         },
       });
     }
+    const emptyCircle = { type: 'FeatureCollection', features: [] };
+    if (!map.getSource('rally-user-accuracy')) {
+      map.addSource('rally-user-accuracy', { type: 'geojson', data: emptyCircle });
+    }
+    if (!map.getLayer('rally-user-accuracy-fill')) {
+      map.addLayer({
+        id: 'rally-user-accuracy-fill',
+        type: 'fill',
+        source: 'rally-user-accuracy',
+        paint: { 'fill-color': '#1a73e8', 'fill-opacity': 0.15 },
+      });
+    }
+    if (state.hasGpsOrigin) {
+      syncBlueDotOverlay();
+    }
   }
 }
 
@@ -1542,6 +1800,13 @@ function initLeafletMaps(centerLat, centerLng, planZoom) {
   state.planMap.on('click', (e) => {
     if (isDrivingLocked()) return;
     addWaypointFromMapTap({ lat: e.latlng.lat, lng: e.latlng.lng });
+  });
+
+  state.planMap.on('dragstart', () => {
+    if (state.gpsState === 'following') {
+      state.gpsState = 'located';
+      updateGpsButtonUI();
+    }
   });
 
   state.driveMap = L.map('drive-map', {
@@ -1611,6 +1876,13 @@ function initMapLibreMaps(centerLat, centerLng, planZoom) {
     state.planMap.on('click', (e) => {
       if (isDrivingLocked()) return;
       addWaypointFromMapTap({ lat: e.lngLat.lat, lng: e.lngLat.lng });
+    });
+
+    state.planMap.on('dragstart', () => {
+      if (state.gpsState === 'following') {
+        state.gpsState = 'located';
+        updateGpsButtonUI();
+      }
     });
 
     state.planMap.on('style.load', () => {
@@ -1733,32 +2005,8 @@ function renderMapStylePicker() {
 
 function initMapsAndSearch() {
   initMapLibreMaps(state.origin.lat, state.origin.lng, 13);
-
-  if (navigator.geolocation) {
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const acc = pos.coords.accuracy;
-        if (typeof acc === 'number' && acc > 1000) {
-          updatePreDriveGpsChip('none', acc);
-        } else {
-          updatePreDriveGpsChip(acc < 20 ? 'good' : acc <= 50 ? 'weak' : 'none', acc);
-        }
-        state.origin = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        state.hasGpsOrigin = true;
-        setMapPosition(state.planMap, state.origin.lat, state.origin.lng, 13, false);
-        setMapPosition(state.driveMap, state.origin.lat, state.origin.lng, 17.5, false);
-        if (state.settings.autoDayNight) {
-          refreshActiveMapStyles();
-        }
-      },
-      () => {
-        updatePreDriveGpsChip('none');
-      },
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
-    );
-  } else {
-    updatePreDriveGpsChip('none');
-  }
+  updatePreDriveGpsChip('none');
+  updateGpsButtonUI();
 }
 
 function renderWaypointMarkers() {
@@ -2363,6 +2611,7 @@ function enterTrackHud() {
   }
 
   state.isDriving = true;
+  stopPlanGpsWatch();
   state.hasFinished = false;
   state.driveStartMs = Date.now();
   state.prevCarPos = null;
@@ -3281,7 +3530,8 @@ function bindEvents() {
 
   el.planZoomIn.addEventListener('click', () => state.planMap?.zoomIn());
   el.planZoomOut.addEventListener('click', () => state.planMap?.zoomOut());
-  el.gpsOrbBtn.addEventListener('click', () => centerPlanOnGps(15));
+  el.gpsOrbBtn.addEventListener('click', handleGpsOrbTap);
+  el.startHereBtn?.addEventListener('click', handleStartFromHere);
 
   el.undoWpBtn.addEventListener('click', undoWaypoint);
   el.calcRouteBtn.addEventListener('click', () => planWaypointsRoute(state.waypoints));
@@ -3497,8 +3747,14 @@ function bindEvents() {
   el.finishSaveBtn.addEventListener('click', saveCompletedRoute);
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.isDriving) {
-      requestWakeLock();
+    if (document.visibilityState === 'visible') {
+      if (state.isDriving) {
+        requestWakeLock();
+      } else if (state.activeTab === 'plan' && state.gpsGranted) {
+        startPlanGpsWatch();
+      }
+    } else {
+      stopPlanGpsWatch();
     }
   });
 
